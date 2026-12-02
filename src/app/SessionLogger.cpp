@@ -4,9 +4,10 @@
 #include <algorithm>
 #include <utility>
 
-SessionLogger::SessionLogger (int keepFiles)
+SessionLogger::SessionLogger (int keepFiles, int maxVerdictFiles)
     : juce::Thread ("AZSessionLogger"),
-      keepFiles_ (std::max (0, keepFiles))
+      keepFiles_ (std::max (0, keepFiles)),
+      maxVerdictFiles_ (std::max (0, maxVerdictFiles))
 {
 }
 
@@ -253,11 +254,20 @@ void SessionLogger::writeLineNow (const juce::String& line)
         writeFailed_.store (true, std::memory_order_relaxed);
 }
 
-// JUCE's one-line JSON may or may not put a space after the colon; accept both.
+// JUCE's one-line JSON may or may not put a space after the colon; accept
+// both. Streams line by line and stops at the first hit (bounded memory).
 static bool hasVerdictEvent (const juce::File& f)
 {
-    const auto text = f.loadFileAsString();
-    return text.contains ("\"ev\":\"verdict\"") || text.contains ("\"ev\": \"verdict\"");
+    juce::FileInputStream in (f);
+    if (! in.openedOk())
+        return false;
+    while (! in.isExhausted())
+    {
+        const auto line = in.readNextLine();
+        if (line.contains ("\"ev\":\"verdict\"") || line.contains ("\"ev\": \"verdict\""))
+            return true;
+    }
+    return false;
 }
 
 void SessionLogger::pruneOldFiles()
@@ -282,7 +292,7 @@ void SessionLogger::pruneOldFiles()
             ++kept;
             continue;
         }
-        if (keptVerdicts < kMaxVerdictFiles && hasVerdictEvent (f))
+        if (keptVerdicts < maxVerdictFiles_ && hasVerdictEvent (f))
         {
             ++keptVerdicts;
             continue;
