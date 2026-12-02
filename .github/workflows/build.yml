@@ -205,7 +205,8 @@ jobs:
 
       - name: Run tests under TSan
         env:
-          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+          # tests/tsan.supp holds one JUCE-internal at-exit race; see the file.
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1:suppressions=${{ github.workspace }}/tests/tsan.supp
         # -j 2 for the same wall-clock reason as the ASan job; TSan is slower
         # still, so a timing-driven test failing here alone is a lead, not noise.
         run: |

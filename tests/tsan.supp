@@ -1,0 +1,10 @@
+# ThreadSanitizer suppressions for the linux-tsan CI job (TSAN_OPTIONS=suppressions=...).
+# Keep this list as narrow as possible: every entry hides a class of reports.
+#
+# JUCE-internal race at process exit, not in Hands-free code: a short test starts a
+# juce::Timer (which lazily starts the "JUCE: Timer" thread); the thread's entry point
+# writes the function-local static in juce::getCurrentThreadHolder() while the main
+# thread is already running that static's destructor from atexit. Seen 2026-12-02 on
+# ModeRail.SetDisplayedModeNeverRequestsTheModeItIsShowing (run 46814329410); the same
+# test passed under TSan on run 46802945424, so it is timing-dependent.
+race:getCurrentThreadHolder
