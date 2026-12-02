@@ -1982,3 +1982,44 @@ class NnAssistInLogstatsAndCopilot(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
+
+
+class LlmActInTheLogReaders(TempDirCase):
+    """Lane L3c: an autonomous deepen is an llm-authored retune of a DETECTOR notch. It is the AI's
+    action, not the detector's evidence (D8): it must not move the detector depth and the notch must
+    stay one detector training row. `ai_decision` source "autonomous" and the `ai_mode` demotion
+    line are AI events the readers count and otherwise ignore."""
+
+    def events(self):
+        base, _ = ds.load_events(os.path.join(FIX, "session-schema4-authors.jsonl"))
+        placed = [e for e in base if e.get("ev") == "notch_set" and e.get("nid") == 1][0]
+        verdict = [e for e in base if e.get("ev") == "verdict" and e.get("index") == 0][0]
+        return [
+            dict(base[0], ai_mode="act"),
+            placed,
+            {"ev": "ai_decision", "t": 1500, "decision": "applied", "source": "autonomous", "tool": "deepen",
+             "id": 1, "slot": 0, "lane": 0, "index": 0, "from_db": -6, "to_db": -12},
+            {"ev": "notch_retune", "t": 1500, "slot": 0, "lane": 0, "index": 0, "depth_db": -12,
+             "author": "llm", "nid": 1},
+            {"ev": "ai_mode", "t": 1800, "from": "act", "to": "suggest", "cause": "human_undos"},
+            verdict,
+        ]
+
+    def test_logstats_keeps_the_detector_depth_and_counts_the_ai_lines(self):
+        s = logstats.summarise(self.events())
+        n = s["notches"][0]
+        self.assertEqual((n["depth_db"], n["deepest_db"], n["detector_deepest_db"]), (-12, -12, -6))
+        self.assertEqual(n["author"], "detector")
+        self.assertEqual(n["retunes"], 1)
+        self.assertEqual(s["author_placements"], {"detector": 1})
+
+    def test_the_notch_is_still_exactly_one_detector_dataset_row(self):
+        path = os.path.join(self.tmp, "session-l3c.jsonl")
+        with open(path, "w", encoding="utf-8") as f:
+            for e in self.events():
+                f.write(json.dumps(e) + "\n")
+        m = ds.build_dataset([path], self.tmp)
+        rows = ds.read_rows(os.path.join(self.tmp, "dataset.jsonl"))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(m["skipped_other_author"], 0)
+        self.assertEqual(rows[0]["label"], 1)
