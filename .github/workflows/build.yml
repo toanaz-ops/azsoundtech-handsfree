@@ -67,6 +67,11 @@ jobs:
       # VS 2022 không còn trên box. Không -G -> CMake tự chọn VS mới nhất nên image
       # bump sau không phá build. -A x64 vẫn hợp lệ vì generator tự chọn là VS
       # generator. ĐỪNG pin lại về số phiên bản.
+      # The copilot tests skip themselves when the anthropic SDK is missing, so
+      # without this the default (Anthropic) branch was never exercised on CI.
+      - name: Install copilot runtime dependencies
+        run: python -m pip install --disable-pip-version-check -r tools/copilot/requirements-runtime.txt
+
       - name: Configure CMake
         run: cmake -B build -A x64
 

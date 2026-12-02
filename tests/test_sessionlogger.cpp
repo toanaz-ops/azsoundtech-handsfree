@@ -165,6 +165,30 @@ TEST (SessionLogger, KeepFilesThreePrunesToTheNewestThree)
     EXPECT_FALSE (leftNames.contains (names[1]));
 }
 
+// Red if pruning deletes a session that holds a verdict event.
+TEST (SessionLogger, PruneKeepsOldSessionsThatHoldAVerdict)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    const auto dir = freshTempDir ("prune_verdict");
+
+    juce::StringArray names;
+    for (int i = 0; i < 5; ++i)
+    {
+        SessionLogger logger (2);
+        ASSERT_TRUE (logger.start (dir, header()));
+        if (i == 0)
+            logger.log (SessionLogger::makeEvent ("verdict"));
+        names.add (logger.currentFile().getFileName());
+        logger.stop();
+        juce::Thread::sleep (2);
+    }
+
+    EXPECT_TRUE (dir.getChildFile (names[0]).existsAsFile());    // oldest, has a verdict
+    EXPECT_FALSE (dir.getChildFile (names[1]).existsAsFile());
+    EXPECT_FALSE (dir.getChildFile (names[2]).existsAsFile());
+    EXPECT_TRUE (dir.getChildFile (names[4]).existsAsFile());
+}
+
 // Spec test 4. Red if an un-creatable directory throws, crashes, or leaves
 // the logger claiming to be active.
 TEST (SessionLogger, UncreatableDirectoryMakesStartFalseAndLogANoOp)

@@ -261,7 +261,11 @@ void SessionLogger::pruneOldFiles()
     std::sort (files.begin(), files.end(),
                [] (const juce::File& a, const juce::File& b) { return a.getFileName() > b.getFileName(); });
 
+    // A session holding a human verdict is the scarce data the data loop
+    // exists to collect: it does not count against keepFiles and is only
+    // dropped past kMaxVerdictFiles (oldest first).
     int kept = 0;
+    int keptVerdicts = 0;
     for (const auto& f : files)
     {
         if (f == file_)
@@ -269,6 +273,11 @@ void SessionLogger::pruneOldFiles()
         if (kept + 1 < keepFiles_)   // the current file counts as one of keepFiles
         {
             ++kept;
+            continue;
+        }
+        if (keptVerdicts < kMaxVerdictFiles && f.loadFileAsString().contains ("\"ev\":\"verdict\""))
+        {
+            ++keptVerdicts;
             continue;
         }
         f.deleteFile();

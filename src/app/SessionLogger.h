@@ -39,6 +39,7 @@ public:
     static constexpr int kMaxPendingLines  = 4096;
     static constexpr int kFlushIntervalMs  = 1000;
     static constexpr int kDefaultKeepFiles = 30;
+    static constexpr int kMaxVerdictFiles  = 200;
 
     explicit SessionLogger (int keepFiles = kDefaultKeepFiles);
     ~SessionLogger() override;
