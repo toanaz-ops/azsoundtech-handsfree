@@ -69,6 +69,14 @@ juce::var numberVar (double value)
     return juce::var (value);
 }
 
+// A double that cannot be cast to int without undefined behaviour (NaN, inf,
+// or |x| >= 2^31). A hand-edited "index": 1e20 must be refused here, not
+// reach static_cast<int>. Same bound as AppSettings.cpp's readChannel.
+bool fitsInInt (double d)
+{
+    return std::isfinite (d) && std::abs (d) < 2147483648.0;
+}
+
 //==============================================================================
 // SHAPE pass helper: reads one numeric field, appending a located message on
 // any failure. Leaves `out` untouched and returns false if the field is
@@ -125,6 +133,12 @@ bool readWholeNumber (const juce::DynamicObject& object,
     {
         errors.add (where + "\"" + key.toString() + "\" must be a whole number, but is "
                     + juce::String (asDouble));
+        return false;
+    }
+
+    if (! fitsInInt (asDouble))
+    {
+        errors.add (where + "\"" + key.toString() + "\" is out of range for a whole number");
         return false;
     }
 
@@ -271,6 +285,14 @@ bool readChannelArray (const juce::DynamicObject& object,
         {
             errors.add (where + "\"" + key.toString() + "[" + juce::String (lane)
                         + "]\" must be a whole number, but is " + juce::String (asDouble));
+            ok = false;
+            continue;
+        }
+
+        if (! fitsInInt (asDouble))
+        {
+            errors.add (where + "\"" + key.toString() + "[" + juce::String (lane)
+                        + "]\" is out of range for a whole number");
             ok = false;
             continue;
         }

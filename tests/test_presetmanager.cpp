@@ -357,6 +357,27 @@ TEST (PresetManager, ANonPositiveSampleRateIsRefused)
     EXPECT_FALSE (result.ok);
 }
 
+// static_cast<int>(1e20) is undefined behaviour; the loader must refuse the
+// value before the cast, with a message that names the range problem.
+TEST (PresetManager, AnIndexTooLargeForAnIntIsRefusedBeforeTheCast)
+{
+    for (const char* huge : { "1e20", "-1e20", "2147483648" })
+    {
+        const auto result = PresetManager::fromJSON (presetWithNotchField ("index", huge));
+        EXPECT_FALSE (result.ok) << huge;
+        EXPECT_TRUE (result.errors.joinIntoString ("; ").contains ("out of range")) << huge;
+    }
+}
+
+TEST (PresetManager, ASlotChannelTooLargeForAnIntIsRefusedBeforeTheCast)
+{
+    const auto result = PresetManager::fromJSON (
+        R"({"version":"1.0","device":"d","sampleRate":48000,"bufferSize":64,"notches":[],)"
+        R"("slots":[{"index":3,"enabled":true,"width":1,"inputChannels":[1e20,0],"outputChannels":[3,1]}]})");
+    EXPECT_FALSE (result.ok);
+    EXPECT_TRUE (result.errors.joinIntoString ("; ").contains ("out of range"));
+}
+
 //==============================================================================
 // Chain shape -- NotchChain::MAX_NOTCHES is 16 and slots are index-addressed
 //==============================================================================
