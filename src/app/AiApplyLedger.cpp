@@ -122,6 +122,14 @@ AiApplyLedger::ApplyOutcome AiApplyLedger::apply (const AiProposal& proposal, st
     entries_.push_back (e);
     trim();
 
+    if (source == AiApplySource::Autonomous)
+    {
+        pruneAutonomy (e.appliedMs);
+        autoApplied_.push_back ({ e.appliedMs, slot, localNid, proposal.tool, generation });
+        if (proposal.tool == Tool::Deepen)
+            lastAutoDeepenMs_[{ slot, localNid }] = e.appliedMs;
+    }
+
     if (proposal.tool == Tool::Release)
     {
         lastReleaseMs_ = e.appliedMs;
@@ -168,6 +176,15 @@ AiApplyLedger::UndoOutcome AiApplyLedger::finishUndo (AiLedgerEntry& e, Status s
     {
         e.state = AiEntryState::Undone;
         out.undone = true;
+        if (e.source == AiApplySource::Autonomous)
+        {
+            // The operator said no to something the AI did by itself: the notch is off-limits to it for a
+            // while, and the undo counts toward the circuit breaker (the supervisor reads it).
+            const auto t = now();
+            pruneAutonomy (t);
+            offLimitsUntilMs_[{ e.slot, e.localNid }] = t + kAiUndoOffLimitsMs;
+            autoUndoMs_.push_back (t);
+        }
     }
     else if (isRelease && status == Status::NotFound)
         e.state = AiEntryState::NotUndoable;   // a completed release is not undoable
@@ -390,4 +407,80 @@ void AiApplyLedger::trim()
                                 [] (const AiLedgerEntry& e) { return e.state != AiEntryState::Applied; });
         entries_.erase (it != entries_.end() ? it : entries_.begin());
     }
+}
+
+// ---------------------------------------------------------------------------
+// Lane L3c: the autonomous apply's own records.
+
+void AiApplyLedger::pruneAutonomy (std::int64_t nowMs)
+{
+    while (! autoApplied_.empty() && nowMs - autoApplied_.front().ms >= kAiAutonomousWindowMs)
+        autoApplied_.pop_front();
+    while (! autoUndoMs_.empty() && nowMs - autoUndoMs_.front() >= kAiUndoBreakerWindowMs)
+        autoUndoMs_.pop_front();
+    for (auto it = lastAutoDeepenMs_.begin(); it != lastAutoDeepenMs_.end();)
+        it = nowMs - it->second >= kAiDeepenGapPerNotchMs ? lastAutoDeepenMs_.erase (it) : std::next (it);
+    for (auto it = offLimitsUntilMs_.begin(); it != offLimitsUntilMs_.end();)
+        it = nowMs >= it->second ? offLimitsUntilMs_.erase (it) : std::next (it);
+}
+
+int AiApplyLedger::autonomousAppliedInWindow() const
+{
+    const auto t = now();
+    int n = 0;
+    for (const auto& r : autoApplied_)
+        if (t - r.ms < kAiAutonomousWindowMs)
+            ++n;
+    return n;
+}
+
+int AiApplyLedger::autonomousUndosSince (std::int64_t windowMs) const
+{
+    const auto t = now();
+    int n = 0;
+    for (const auto ms : autoUndoMs_)
+        if (t - ms < windowMs)
+            ++n;
+    return n;
+}
+
+std::int64_t AiApplyLedger::deepenLockedMs (int slot, std::uint32_t localNid) const
+{
+    const auto it = lastAutoDeepenMs_.find ({ slot, localNid });
+    if (it == lastAutoDeepenMs_.end())
+        return 0;
+    return std::max<std::int64_t> (0, kAiDeepenGapPerNotchMs - (now() - it->second));
+}
+
+std::int64_t AiApplyLedger::offLimitsMs (int slot, std::uint32_t localNid) const
+{
+    const auto it = offLimitsUntilMs_.find ({ slot, localNid });
+    if (it == offLimitsUntilMs_.end())
+        return 0;
+    return std::max<std::int64_t> (0, it->second - now());
+}
+
+void AiApplyLedger::fillAutonomy (AiPolicyState& policy, std::uint32_t globalNid, std::uint32_t generation) const
+{
+    const int slot = AiSupervisor::slotOfGlobalNid (globalNid);
+    const auto local = AiSupervisor::localNidOf (globalNid);
+    policy.autoDeepensThisTurn = policy.autoHoldsThisTurn = policy.autoActionsOnNotchThisTurn = 0;
+    policy.autoAppliedInWindow = 0;
+    policy.lastAutoDeepenOnNotchMs.reset();
+    policy.offLimitsUntilMs.reset();
+
+    for (const auto& r : autoApplied_)
+    {
+        if (policy.nowMs - r.ms < kAiAutonomousWindowMs)
+            ++policy.autoAppliedInWindow;
+        if (r.generation != generation)
+            continue;
+        if (r.tool == Tool::Deepen) ++policy.autoDeepensThisTurn;
+        if (r.tool == Tool::Hold)   ++policy.autoHoldsThisTurn;
+        if (r.slot == slot && r.localNid == local) ++policy.autoActionsOnNotchThisTurn;
+    }
+    if (const auto it = lastAutoDeepenMs_.find ({ slot, local }); it != lastAutoDeepenMs_.end())
+        policy.lastAutoDeepenOnNotchMs = it->second;
+    if (const auto it = offLimitsUntilMs_.find ({ slot, local }); it != offLimitsUntilMs_.end())
+        policy.offLimitsUntilMs = it->second;
 }

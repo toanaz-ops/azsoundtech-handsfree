@@ -26,6 +26,7 @@ struct DumbInputs
     int   resultCount  = 0;       ///< Candidates on the strip (Results) or placed (Applied).
     Risk  risk         = Risk::Unavailable;  ///< WORST slot, not the shown one.
     int   notchCount   = 0;       ///< Active notches across every enabled slot.
+    bool  aiActing     = false;   ///< Lane L3c (D9): the LLM is driving (effective Act). Read-only label, no switch.
 };
 
 struct DumbStatus
@@ -53,6 +54,9 @@ struct DumbStatus
     // Measuring -- exactly where Geek disables BYPASS
     // (setModeControlsEnabled(!measuring)), with DỪNG beside it (decision Q10).
     bool   offEnabled    = true;
+
+    // Lane L3c (D9): "AI TU LAI" while the LLM is driving, else empty. Never a control.
+    juce::String aiLabel;
 };
 
 DumbStatus dumbStatusFor (const DumbInputs& in);

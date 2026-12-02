@@ -85,6 +85,19 @@ juce::var aiModeEventToVar (AiMode requested, AiMode effectiveLlm, AiMode effect
     return v;
 }
 
+juce::var aiModeDemotionEventToVar (AiDemotion cause, AiMode effectiveNetwork)
+{
+    auto v = SessionLogger::makeEvent ("ai_mode");
+    auto* o = v.getDynamicObject();
+    o->setProperty ("mode", juce::String (aiModeToString (AiMode::Suggest)));
+    o->setProperty ("effective_llm", juce::String (aiModeToString (AiMode::Suggest)));
+    o->setProperty ("effective_network", juce::String (aiModeToString (effectiveNetwork)));
+    o->setProperty ("from", juce::String (aiModeToString (AiMode::Act)));
+    o->setProperty ("to", juce::String (aiModeToString (AiMode::Suggest)));
+    o->setProperty ("cause", juce::String (aiDemotionName (cause)));
+    return v;
+}
+
 juce::var aiCallEventToVar (const juce::String& trigger, std::uint32_t generation,
                             double ms, const juce::String& status, const AiUsage* usage)
 {
@@ -168,7 +181,7 @@ std::uint32_t AiSupervisor::globalNid (int slot, std::uint32_t localNid) noexcep
 }
 
 juce::String AiSupervisor::buildStateJson (const AiStateSnapshot& state, std::uint32_t generation,
-                                           AiMode aiMode, AiTrigger trigger)
+                                           AiMode aiMode, AiTrigger trigger, const AiAutonomyView* autonomy)
 {
     const double sr = std::isfinite (state.sampleRate) && state.sampleRate >= 1.0 ? state.sampleRate : 48000.0;
     const double binHz = std::isfinite (state.binHz) && state.binHz >= 0.001 ? state.binHz : sr / 2048.0;
@@ -182,6 +195,26 @@ juce::String AiSupervisor::buildStateJson (const AiStateSnapshot& state, std::ui
     root->setProperty ("sample_rate", round2 (sr));
     root->setProperty ("bin_hz", round2 (binHz) >= 0.01 ? round2 (binHz) : binHz);
     root->setProperty ("trigger", aiTriggerName (trigger));
+
+    // Lane L3c: in Act the model is shown the limits C++ holds it to ("a rule C++ enforces must be visible to the
+    // model"). Same numbers as the constants the validator reads; written ONLY in Act, so a Suggest-mode file is
+    // byte-identical to L3b's and an older sidecar still reads it.
+    const bool showLimits = aiMode == AiMode::Act;
+    if (showLimits)
+    {
+        auto* lim = new juce::DynamicObject();
+        lim->setProperty ("max_deepens_per_turn", kAiMaxDeepensPerTurn);
+        lim->setProperty ("max_holds_per_turn", kAiMaxHoldsPerTurn);
+        lim->setProperty ("max_releases_per_turn", kAiMaxReleasesPerTurn);
+        lim->setProperty ("max_actions_per_notch_per_turn", kAiMaxActionsPerNotchPerTurn);
+        lim->setProperty ("max_applied_per_window", kAiMaxAutonomousPerWindow);
+        lim->setProperty ("window_s", (int) (kAiAutonomousWindowMs / 1000));
+        lim->setProperty ("applied_in_window", autonomy != nullptr ? autonomy->appliedInWindow : 0);
+        lim->setProperty ("deepen_gap_s", (int) (kAiDeepenGapPerNotchMs / 1000));
+        lim->setProperty ("min_release_gap_s", (int) (kAiMinReleaseGapMs / 1000));
+        lim->setProperty ("undo_off_limits_s", (int) (kAiUndoOffLimitsMs / 1000));
+        root->setProperty ("limits", juce::var (lim));
+    }
 
     juce::Array<juce::var> slots;
     std::set<std::uint32_t> seenNids;
@@ -238,6 +271,18 @@ juce::String AiSupervisor::buildStateJson (const AiStateSnapshot& state, std::ui
             no->setProperty ("seen_s", round2 (juce::jlimit (0.0, 1.0e8, n.seenS)));
             no->setProperty ("hold_s", 0);   // L3a: nothing is held
             no->setProperty ("verdict", "none");
+            if (showLimits)
+            {
+                const auto lockedOf = [&] (const std::map<std::uint32_t, int>* m)
+                {
+                    if (m == nullptr)
+                        return 0;
+                    const auto it = m->find (gnid);
+                    return it == m->end() ? 0 : it->second;
+                };
+                no->setProperty ("deepen_locked_s", lockedOf (autonomy != nullptr ? &autonomy->deepenLockedS : nullptr));
+                no->setProperty ("off_limits_s", lockedOf (autonomy != nullptr ? &autonomy->offLimitsS : nullptr));
+            }
             notches.add (juce::var (no));
         }
         so->setProperty ("notches", notches);
@@ -330,12 +375,14 @@ AiSupervisor::~AiSupervisor()
 
 void AiSupervisor::setRequestedMode (AiMode mode)
 {
+    if (mode == AiMode::Act && actLocked_)
+        mode = AiMode::Suggest;   // a circuit breaker took Act away until the app restarts
     if (mode == requested_)
         return;
     requested_ = mode;
     consecutiveFailures_ = 0;   // any AI-mode change lifts the failure pause
     log (aiModeEventToVar (requested_, effectiveLlmMode(), effectiveNetworkMode()));
-    invalidate();
+    cancelWorld();
 
     if (effectiveLlmMode() < AiMode::Suggest)
     {
@@ -354,6 +401,62 @@ void AiSupervisor::bumpGeneration()
 }
 
 void AiSupervisor::invalidate()
+{
+    cancelWorld();
+}
+
+void AiSupervisor::noteWorldEvent (AiDemotion cause)
+{
+    if (effectiveLlmMode() == AiMode::Act)
+        demoteAct (cause);
+    else
+        cancelWorld();
+}
+
+// Act -> Suggest for the rest of the session. ONE path: the requested mode itself moves (so the switch, the
+// settings and the log all say the same thing -- a switch that says TU LAI over a Suggest supervisor is the
+// lie D13 refused), and the pause counter is NOT reset (a failure demotion keeps its pause).
+void AiSupervisor::demoteAct (AiDemotion cause)
+{
+    if (requested_ != AiMode::Act)
+        return;
+    requested_ = AiMode::Suggest;
+    actLocked_ = true;
+    lastDemotion_ = cause;
+    pendingRecurring_ = pendingManual_ = false;
+    cancelWorld();   // cancels a call in flight (its result is dropped) and makes every shown proposal stale
+    log (aiModeDemotionEventToVar (cause, effectiveNetworkMode()));
+    if (onModeDemoted)
+        onModeDemoted (cause);
+    changed();
+}
+
+void AiSupervisor::checkUndoBreaker()
+{
+    if (effectiveLlmMode() == AiMode::Act
+        && ledger_.autonomousUndosSince (kAiUndoBreakerWindowMs) >= kAiUndoBreakerCount)
+        demoteAct (AiDemotion::HumanUndos);
+}
+
+AiAutonomyView AiSupervisor::autonomyViewFor (const AiStateSnapshot& state) const
+{
+    AiAutonomyView v;
+    v.appliedInWindow = ledger_.autonomousAppliedInWindow();
+    for (const auto& s : state.slots)
+        for (const auto& n : s.notches)
+        {
+            const auto g = globalNid (s.slot, n.nid);
+            if (g == 0)
+                continue;
+            const auto deepen = ledger_.deepenLockedMs (s.slot, n.nid);
+            const auto off = ledger_.offLimitsMs (s.slot, n.nid);
+            if (deepen > 0) v.deepenLockedS[g] = (int) ((deepen + 999) / 1000);
+            if (off > 0)    v.offLimitsS[g]    = (int) ((off + 999) / 1000);
+        }
+    return v;
+}
+
+void AiSupervisor::cancelWorld()
 {
     bumpGeneration();
     // Lane L3b: a world-changing event. A proposal accepted before it can no longer be
@@ -377,7 +480,7 @@ void AiSupervisor::shutdown()
 {
     if (shutDown_)
         return;
-    invalidate();
+    cancelWorld();
     env_.launcher->cancel();
     shutDown_ = true;
 }
@@ -398,7 +501,8 @@ void AiSupervisor::notePlacement (int slot, int lane, double hz, std::int64_t no
 void AiSupervisor::abortAndDropPending()
 {
     pendingRecurring_ = pendingManual_ = false;
-    invalidate();   // cancels the child, logs `cancelled`, makes a late result stale
+    // Lane L3c: the AI was driving on a key / consent that is gone: Act ends for this session.
+    noteWorldEvent (AiDemotion::CredentialsLost);   // cancels the child, logs `cancelled`, makes a late result stale
     // Consent withdrawn / key deleted: nothing may stay on screen.
     while (! proposals_.empty())
         removeProposal (proposals_.size() - 1, AiDecision::Expired, "consent_withdrawn");
@@ -564,6 +668,14 @@ void AiSupervisor::tick()
     if (state.binHz > 0.0)
         binHzHint_ = state.binHz;
 
+    // Lane L3c backstop: state, not events. soundcheckConfirmPending_ sets `measuring` without any
+    // world-event call, and a missed call site must not leave Act running beside a frozen engine.
+    if (effectiveLlmMode() == AiMode::Act && (state.engineMode != AiEngineMode::Auto || state.measuring))
+    {
+        demoteAct (AiDemotion::EngineOrMeasuring);
+        return;
+    }
+
     if (! baselineSet_)
     {
         baselineSet_ = true;
@@ -666,7 +778,8 @@ void AiSupervisor::startCall (const AiStateSnapshot& state, AiTrigger trigger, s
     // Temp file, then replace: the sidecar never reads a half-written file.
     {
         juce::TemporaryFile tmp (statePath);
-        const auto text = buildStateJson (state, gen, effectiveLlmMode(), trigger);
+        const auto autonomy = autonomyViewFor (state);
+        const auto text = buildStateJson (state, gen, effectiveLlmMode(), trigger, &autonomy);
         if (! tmp.getFile().replaceWithText (text, false, false, "\n")
             || ! tmp.overwriteTargetFileWithTemporary())
         {
@@ -711,6 +824,9 @@ void AiSupervisor::failCall (const InFlight& call, const char* status, const AiU
         ++consecutiveFailures_;
     log (aiCallEventToVar (aiTriggerName (call.trigger), call.generation,
                            (double) (now() - call.startMs), status, usage));
+    // Lane L3c: the L3a pause (3 failed / invalid turns in a row) also takes Act away for the session.
+    if (effectiveLlmMode() == AiMode::Act && consecutiveFailures_ >= kPauseAfterFailures)
+        demoteAct (AiDemotion::ConsecutiveFailures);
     changed();
 }
 
@@ -741,6 +857,18 @@ void AiSupervisor::onResult (std::uint32_t generation, const CopilotRunResult& r
         return;
     }
 
+    // Lane L3c backstop: Act with the engine frozen (BYPASS / SOUNDCHECK / lane M measuring) drops the turn and
+    // takes Act away; demoteAct cancels the in-flight call itself, so its result is never read.
+    if (effectiveLlmMode() == AiMode::Act)
+    {
+        const auto frozenState = env_.readState();
+        if (frozenState.engineMode != AiEngineMode::Auto || frozenState.measuring)
+        {
+            demoteAct (AiDemotion::EngineOrMeasuring);
+            return;
+        }
+    }
+
     const auto call = *inFlight_;
     inFlight_.reset();
 
@@ -767,6 +895,7 @@ void AiSupervisor::onResult (std::uint32_t generation, const CopilotRunResult& r
     const auto live = buildLiveNotches (state, binHzHint_, &where);
 
     const auto nowMs = now();
+    std::vector<std::uint32_t> addedIds;   // lane L3c: this turn's accepted proposals, in order
     for (const auto& p : parsed.proposals)
     {
         if (p.tool == AiProposal::Tool::NoAction)
@@ -799,9 +928,21 @@ void AiSupervisor::onResult (std::uint32_t generation, const CopilotRunResult& r
         sp.receivedMs = nowMs;
         sp.epoch = epoch_;
         proposals_.push_back (sp);
+        addedIds.push_back (sp.id);
         log (aiProposalEventToVar (call.generation, p));
     }
     changed();
+
+    // Lane L3c: in Act each accepted proposal goes through the SAME single door a human click uses, now, on the
+    // message thread. One that fails validateApply (Autonomous) is NOT queued: it stays on the book as an ordinary
+    // suggestion and the refusal is logged (`source: autonomous`). Below Act this block does not run at all
+    // (no extra readState, no log line): Suggest / Shadow / Off are bit-identical to L3b.
+    for (const auto id : addedIds)
+    {
+        if (effectiveLlmMode() != AiMode::Act || shutDown_)
+            break;
+        applyShownProposal (id, AiApplySource::Autonomous);
+    }
 }
 
 //==============================================================================
@@ -828,6 +969,8 @@ juce::String AiSupervisor::statusText() const
     switch (s.kind)
     {
         case StatusKind::Idle:
+            if (effectiveLlmMode() == AiMode::Act)   // lane L3c: say plainly that it is driving
+                return viText ("AI \xc2\xb7 T\xe1\xbb\xb0 L\xc3\x81I");
             return viText ("AI \xc2\xb7 s\xe1\xba\xb5n s\xc3\xa0ng");
         case StatusKind::Disabled:
             return viText ("AI \xc2\xb7 t\xe1\xba\xaft");
@@ -858,6 +1001,7 @@ AiPolicyState AiSupervisor::policyFor (const AiStateSnapshot& state, const Shown
     policy.nowMs = now();
     policy.lastReleaseAppliedMs = ledger_.lastReleaseAppliedMs();
     policy.releasesAppliedThisTurn = ledger_.releasesAppliedForGeneration (proposal.generation);
+    ledger_.fillAutonomy (policy, proposal.proposal.nid, proposal.generation);   // lane L3c: read only for Autonomous
     return policy;
 }
 
@@ -939,6 +1083,7 @@ AiApplyLedger::UndoOutcome AiSupervisor::undoAiEntry (std::uint32_t entryId)
 {
     const auto block = undoBlock();
     const auto out = block != AiApplyLedger::Block::None ? ledger_.refuseUndo (entryId, block) : ledger_.undo (entryId);
+    checkUndoBreaker();   // lane L3c: a third human undo of an autonomous entry in 10 minutes ends Act
     changed();
     return out;
 }
@@ -955,6 +1100,7 @@ int AiSupervisor::undoAllAi()
         return 0;
     }
     const int n = ledger_.undoAll();
+    checkUndoBreaker();
     changed();
     return n;
 }

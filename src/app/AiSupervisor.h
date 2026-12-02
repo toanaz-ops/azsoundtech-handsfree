@@ -39,9 +39,11 @@
 
 //==============================================================================
 // Ceilings per actor (spec section 2). ONE place; raise them here and nowhere
-// else. L3a: the LLM may only SUGGEST (L3c raises it to Act), the network may
-// only run in the shadow (phase C2 raises it, behind the assist gate).
-constexpr AiMode kLlmAiCeiling     = AiMode::Suggest;
+// else. L3c raised the LLM's ceiling to Act: it may apply its own VALIDATED proposals
+// (validateApply with AiApplySource::Autonomous), only while the operator asked for Act
+// and no circuit breaker has demoted it. The network may only run in the shadow (phase C2
+// raises it, behind the assist gate).
+constexpr AiMode kLlmAiCeiling     = AiMode::Act;
 // The network's ceiling with NO assist-authority model loaded (the shipped state).
 // With one, MainComponent calls setNetworkCeiling (networkAiCeiling (true)).
 constexpr AiMode kNetworkAiCeiling = AiMode::Shadow;
@@ -50,6 +52,8 @@ constexpr AiMode kNetworkAiCeiling = AiMode::Shadow;
 // Log event shapers (schema 4). Pure. MainComponent's static wrappers of the
 // same names delegate here, so the supervisor does not depend on MainComponent.
 [[nodiscard]] juce::var aiModeEventToVar (AiMode requested, AiMode effectiveLlm, AiMode effectiveNetwork);
+/** Lane L3c: Act was taken back to Suggest. An `ai_mode` line with `from` / `to` / `cause`. */
+[[nodiscard]] juce::var aiModeDemotionEventToVar (AiDemotion cause, AiMode effectiveNetwork);
 [[nodiscard]] juce::var aiCallEventToVar (const juce::String& trigger, std::uint32_t generation,
                                           double ms, const juce::String& status, const AiUsage* usage);
 [[nodiscard]] juce::var aiProposalEventToVar (std::uint32_t generation, const AiProposal& proposal);
@@ -130,6 +134,16 @@ private:
     std::unique_ptr<CopilotBackend> backend_;
     SidecarRunner::Poster poster_;
     std::unique_ptr<SidecarRunner> runner_;
+};
+
+//==============================================================================
+// Lane L3c: what the model is TOLD about the limits it is held to (the C++ ones are the only ones that
+// bound the audio). Keyed by GLOBAL nid; absent = 0.
+struct AiAutonomyView
+{
+    int appliedInWindow = 0;
+    std::map<std::uint32_t, int> deepenLockedS;   // seconds until an autonomous deepen of the notch is allowed
+    std::map<std::uint32_t, int> offLimitsS;      // seconds the notch stays off-limits after a human undo
 };
 
 //==============================================================================
@@ -234,6 +248,18 @@ public:
         call in flight and make its result stale. */
     void invalidate();
 
+    /** Lane L3c: a world-changing event WITH its cause (device restart, preset load, CLEAR ALL, engine mode,
+        lane M measuring). Does what invalidate() does and, while the effective LLM mode is Act, also demotes it to
+        Suggest for the rest of the session (a visible, logged circuit breaker). MainComponent calls this at those
+        sites; invalidate() alone (mode changes, consent withdrawal, tests) never demotes. */
+    void noteWorldEvent (AiDemotion cause);
+
+    /** Lane L3c: true once a circuit breaker took Act away: it cannot be selected again until the app restarts. */
+    [[nodiscard]] bool actLocked() const noexcept { return actLocked_; }
+    [[nodiscard]] std::optional<AiDemotion> lastDemotion() const noexcept { return lastDemotion_; }
+    /** Called (message thread) AFTER the mode was set to Suggest and the `ai_mode` line was written. */
+    std::function<void (AiDemotion)> onModeDemoted;
+
     /** invalidate() for good; later tick() calls do nothing. Idempotent. */
     void shutdown();
 
@@ -252,8 +278,9 @@ public:
 
     // --- lane L3b: apply and undo (message thread) ---------------------------
     // The ONLY way a proposal changes a notch. Part 2's APPLY button calls
-    // applyShownProposal (id, HumanClick); the self-apply source is refused below
-    // Act, which kLlmAiCeiling holds at Suggest until lane L3c.
+    // applyShownProposal (id, HumanClick); the self-apply source (lane L3c: onResult
+    // calls it with Autonomous, in Act only) is refused below Act and held to the
+    // autonomous limits of validateApply.
     //
     // Re-reads the live state NOW (not the last tick's), runs validateApply, then the
     // controller's own re-validation under its lock. On success the proposal leaves
@@ -301,7 +328,8 @@ public:
     /** The exact state-file text for a snapshot (see the brief for the shape).
         Only finite, rounded values; at most 16 slots / 32 notches; no repeated nid. */
     [[nodiscard]] static juce::String buildStateJson (const AiStateSnapshot& state, std::uint32_t generation,
-                                                      AiMode aiMode, AiTrigger trigger);
+                                                      AiMode aiMode, AiTrigger trigger,
+                                                      const AiAutonomyView* autonomy = nullptr);
 
     /** Merge the persisted call starts into the ones already held (never drops an in-process start).
         MainComponent calls it after the settings file is loaded. */
@@ -340,6 +368,10 @@ private:
     [[nodiscard]] std::int64_t wallNow() const;
     [[nodiscard]] bool spendLimitsAllow (std::int64_t nowMs) const;
     void failBeforeStart (AiTrigger trigger, std::uint32_t gen, std::int64_t nowMs);
+    void cancelWorld();                         // generation + epoch bump, cancels the call in flight (no demotion)
+    void demoteAct (AiDemotion cause);          // Act -> Suggest for the rest of the session
+    void checkUndoBreaker();
+    [[nodiscard]] AiAutonomyView autonomyViewFor (const AiStateSnapshot& state) const;
 
     Environment env_;
     AiMode requested_ = AiMode::Shadow;
@@ -357,6 +389,9 @@ private:
     bool configured_ = false;   // cached from the last tick, for status()
     bool lastFailed_ = false;
     double binHzHint_ = 48000.0 / 2048.0;
+
+    bool actLocked_ = false;                     // lane L3c: a circuit breaker took Act away this session
+    std::optional<AiDemotion> lastDemotion_;
 
     std::optional<InFlight> inFlight_;
     std::optional<InFlight> lastCancelled_;

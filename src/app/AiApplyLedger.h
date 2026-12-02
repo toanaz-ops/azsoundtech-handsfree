@@ -5,9 +5,9 @@
 // through its explicit entry points (retuneNotch / holdNotch / requestRelease);
 // the ledger records what it did together with the inverse, and exposes undo()
 // and undoAll() (reverse order). Nothing here runs unless apply() is called, and
-// in L3b apply() is called only from a human click (AiApplySource::HumanClick);
-// the self-apply path (Autonomous) stays refused by the LLM mode ceiling until
-// lane L3c raises it.
+// apply() is called from a human click (AiApplySource::HumanClick) and, since lane
+// L3c, by AiSupervisor::onResult with AiApplySource::Autonomous while the effective
+// LLM mode is Act. Both go through the same door and the same validator.
 //
 // The ledger never reads the controller's published snapshot to decide what
 // happened: the snapshot is only refreshed when an audio block arrives, so right
@@ -22,6 +22,7 @@
 #include <juce_core/juce_core.h>
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <optional>
@@ -122,6 +123,19 @@ public:
     /** Releases applied from the call with this generation (the policy's "per turn" count). */
     [[nodiscard]] int releasesAppliedForGeneration (std::uint32_t generation) const;
 
+    // --- lane L3c: the autonomous apply's own timestamped records --------------------------------
+    // Kept apart from entries_ on purpose: entries_ is trimmed at kMaxEntries and loses a state when
+    // an entry is undone, while a rolling limit must keep counting an action that was taken back.
+    /** Fills the autonomy fields of `policy` for a proposal addressing `globalNid` from the call `generation`. */
+    void fillAutonomy (AiPolicyState& policy, std::uint32_t globalNid, std::uint32_t generation) const;
+    /** Human undos of AUTONOMOUS entries in the last `windowMs` (the circuit breaker's count). */
+    [[nodiscard]] int autonomousUndosSince (std::int64_t windowMs) const;
+    /** Autonomous actions applied in the last kAiAutonomousWindowMs. */
+    [[nodiscard]] int autonomousAppliedInWindow() const;
+    /** Milliseconds until an autonomous deepen / any autonomous action of this notch is allowed again (0 = now). */
+    [[nodiscard]] std::int64_t deepenLockedMs (int slot, std::uint32_t localNid) const;
+    [[nodiscard]] std::int64_t offLimitsMs (int slot, std::uint32_t localNid) const;
+
 private:
     static constexpr std::size_t kMaxEntries = 64;
 
@@ -139,4 +153,12 @@ private:
     std::uint32_t nextId_ = 1;
     std::optional<std::int64_t> lastReleaseMs_;
     std::map<std::uint32_t, int> releasesByGeneration_;
+
+    // Lane L3c.
+    struct AutoRecord { std::int64_t ms; int slot; std::uint32_t localNid; AiProposal::Tool tool; std::uint32_t generation; };
+    std::deque<AutoRecord> autoApplied_;                          // pruned to the last kAiAutonomousWindowMs
+    std::map<std::pair<int, std::uint32_t>, std::int64_t> lastAutoDeepenMs_;   // (slot, local nid) -> ms
+    std::map<std::pair<int, std::uint32_t>, std::int64_t> offLimitsUntilMs_;   // (slot, local nid) -> ms
+    std::deque<std::int64_t> autoUndoMs_;                         // human undos of autonomous entries
+    void pruneAutonomy (std::int64_t nowMs);
 };

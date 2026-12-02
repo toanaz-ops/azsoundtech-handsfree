@@ -143,7 +143,15 @@ enum class AiRefusal : std::uint8_t
     // Fix round 2 (D18): the notch's own supervisor release is climbing (a deepen or a hold now would be
     // undone by the ladder), or it already has an AI hold (a second would replace the first).
     NotchReleasing,
-    HoldAlreadyActive
+    HoldAlreadyActive,
+    // --- lane L3c: refusals that only an AUTONOMOUS apply can get (validateApply with
+    // AiApplySource::Autonomous). A human click is never subject to them.
+    TooManyDeepensInTurn,     // the third autonomous deepen from one call
+    TooManyHoldsInTurn,       // the third autonomous hold from one call
+    NotchActedThisTurn,       // a second autonomous action on the same notch in one call
+    RollingLimitReached,      // 6 autonomous actions already applied in the last 10 minutes
+    NotchDeepenTooSoon,       // an autonomous deepen of this notch less than 5 minutes ago
+    NotchOffLimits            // the operator took an autonomous action on this notch back < 10 minutes ago
 };
 [[nodiscard]] const char* aiRefusalName (AiRefusal refusal) noexcept;
 
@@ -165,12 +173,39 @@ enum class AiDecision : std::uint8_t { Dismissed, Expired, Refused, Stale, Appli
 
 // Who is applying. HumanClick: an operator pressed APPLY on a shown proposal.
 // Autonomous: the supervisor applying by itself (lane L3c). The caller of this
-// header decides which one it is; the LLM mode ceiling (kLlmAiCeiling) keeps
-// Autonomous refused until L3c raises it.
+// header decides which one it is; Autonomous is refused below Act (ModeBelowAct)
+// and is held to the autonomous limits further down (lane L3c, D19).
 enum class AiApplySource : std::uint8_t { HumanClick, Autonomous };
 
 constexpr std::int64_t kAiMinReleaseGapMs   = 120 * 1000;   // between two applied releases, app-wide
 constexpr int          kAiMaxReleasesPerTurn = 2;           // the third release from one call is refused
+// NOTE (L3c): two releases in ONE turn are unreachable in practice -- the second is refused by the
+// app-wide kAiMinReleaseGapMs a few milliseconds after the first. The per-turn count stays as a belt.
+
+// Lane L3c (D19): the limits an AUTONOMOUS apply is held to, on top of everything above. C++ constants;
+// the supervise state file shows the same numbers to the model (AiSupervisor::buildStateJson).
+constexpr int          kAiMaxDeepensPerTurn         = 2;                 // autonomous deepens from one call
+constexpr int          kAiMaxHoldsPerTurn           = 2;                 // autonomous holds from one call
+constexpr int          kAiMaxActionsPerNotchPerTurn = 1;                 // one autonomous action per notch per call
+constexpr int          kAiMaxAutonomousPerWindow    = 6;                 // autonomous actions app-wide ...
+constexpr std::int64_t kAiAutonomousWindowMs        = 10 * 60 * 1000;    // ... per 10 minutes (undone ones still count)
+constexpr std::int64_t kAiDeepenGapPerNotchMs       = 5 * 60 * 1000;     // between two autonomous deepens of one notch
+constexpr std::int64_t kAiUndoOffLimitsMs           = 10 * 60 * 1000;    // after a human undid an autonomous action on it
+constexpr int          kAiUndoBreakerCount          = 3;                 // human undos of autonomous entries ...
+constexpr std::int64_t kAiUndoBreakerWindowMs       = 10 * 60 * 1000;    // ... within this window demote Act to Suggest
+
+// Why Act was taken back to Suggest for the rest of the session (circuit breakers). One fixed sentence each
+// in CopilotPanel (exhaustive switch + an enumerator-iteration test); `aiDemotionName` is the `cause` of the
+// ai_mode log line.
+enum class AiDemotion : std::uint8_t
+{
+    ConsecutiveFailures,   // 3 failed / invalid turns in a row (the L3a pause)
+    HumanUndos,            // 3 human undos of autonomous entries within 10 minutes
+    EngineOrMeasuring,     // BYPASS / SOUNDCHECK entered, or lane M measuring
+    CredentialsLost,       // consent withdrawn, key removed or the provider no longer usable
+    WorldChanged           // device restart / preset load / CLEAR ALL
+};
+[[nodiscard]] const char* aiDemotionName (AiDemotion cause) noexcept;
 
 struct AiPolicyState
 {
@@ -181,6 +216,15 @@ struct AiPolicyState
     std::int64_t  nowMs = 0;                          // the same monotonic clock as lastReleaseAppliedMs
     std::optional<std::int64_t> lastReleaseAppliedMs; // app-wide: the latest applied release
     int           releasesAppliedThisTurn = 0;        // releases already applied from this proposal's call
+
+    // Lane L3c. Read ONLY for AiApplySource::Autonomous; the supervisor fills them from the ledger's own
+    // timestamped records (never from the controller's snapshot, which is up to one block old).
+    int           autoDeepensThisTurn = 0;            // autonomous deepens already applied from this call
+    int           autoHoldsThisTurn = 0;              // autonomous holds already applied from this call
+    int           autoActionsOnNotchThisTurn = 0;     // autonomous actions on THIS proposal's notch from this call
+    int           autoAppliedInWindow = 0;            // autonomous actions app-wide in the last kAiAutonomousWindowMs
+    std::optional<std::int64_t> lastAutoDeepenOnNotchMs;   // this notch
+    std::optional<std::int64_t> offLimitsUntilMs;          // this notch: a human undid an autonomous action
 };
 
 // nullopt = may be applied. `proposalEpoch` is the world epoch the proposal was

@@ -349,16 +349,17 @@ TEST (AiAction, RefusesAHumanClickBelowSuggest)
 }
 
 // The distinction L3b makes explicit: a human may apply what is SHOWN at Suggest;
-// the LLM applying by itself needs Act, which nothing can reach until lane L3c.
+// the LLM applying by itself needs Act (lane L3c unlocked it, behind the key + consent gate and the breakers).
 TEST (AiAction, RefusesSelfApplyBelowAct)
 {
     const std::vector<AiLiveNotch> live { liveNotch() };
     auto pol = policy();
     EXPECT_FALSE (check (deepenP (5, 1000.0, -12.0), live, pol, AiApplySource::HumanClick).has_value());
     EXPECT_EQ (check (deepenP (5, 1000.0, -12.0), live, pol, AiApplySource::Autonomous), AiRefusal::ModeBelowAct);
-    pol.effectiveLlmMode = AiMode::Act;   // the pure rule; kLlmAiCeiling keeps production below it
+    pol.effectiveLlmMode = AiMode::Act;
     EXPECT_FALSE (check (deepenP (5, 1000.0, -12.0), live, pol, AiApplySource::Autonomous).has_value());
-    EXPECT_EQ (kLlmAiCeiling, AiMode::Suggest) << "L3b must not unlock the LLM's own apply";
+    EXPECT_EQ (kLlmAiCeiling, AiMode::Act) << "L3c raised the LLM's ceiling; the network's stays below it (C2)";
+    EXPECT_EQ (kNetworkAiCeiling, AiMode::Shadow);
 }
 
 TEST (AiAction, RefusesAnUnknownNid)
@@ -890,7 +891,7 @@ TEST (SupervisorApply, RefusalsAreLoggedAndMoveNothing)
     const auto nid = s.rig.place (0, 1000.0, -6.0);
     (void) s.rig.drain();
 
-    // Autonomous: the LLM may not apply by itself below Act (the ceiling is Suggest).
+    // Autonomous: the LLM may not apply by itself below Act (this rig runs at Suggest).
     auto id = s.show (deepenP (nid, 1000.0, -12.0));
     auto out = s.sup->applyShownProposal (id, AiApplySource::Autonomous);
     EXPECT_FALSE (out.applied);

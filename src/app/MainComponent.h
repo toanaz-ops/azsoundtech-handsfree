@@ -446,7 +446,8 @@ public:
     // notch. The proposal rows read aiSupervisor() and call dismiss()/dismissAll(); since
     // lane L3b the operator's APPLY / HOAN TAC clicks reach applyShownProposal /
     // undoAiEntry / undoAllAi through it, the ONLY way the AI changes a notch (and only
-    // when a person presses a button: the LLM ceiling stays Suggest until lane L3c).
+    // when a person presses a button, or, lane L3c, by itself while the operator asked for
+    // TU LAI and no circuit breaker has taken it away).
     void setAiMode (AiMode mode);
     [[nodiscard]] AiMode aiMode() const noexcept { return settings_.aiMode; }
     [[nodiscard]] AiSupervisor& aiSupervisor() noexcept { return *aiSupervisor_; }
@@ -800,6 +801,8 @@ private:
     juce::File aiLogFileOverrideForTest_;   // empty = the real session log
     [[nodiscard]] std::unique_ptr<AiSupervisor> makeAiSupervisor (std::unique_ptr<AiLauncher> launcher);
     void stopAiAfterCredentialChange();
+    [[nodiscard]] bool aiUsableNow();            // lane L3c: cached copilotUsable() (key + consent)
+    void noteCredentialsMayHaveChanged();        // lane L3c
     void tickAi();
     [[nodiscard]] AiStateSnapshot readAiState (double riskNowMs);
     std::array<gui::SpectrumView::RingRiskHysteresis, kMaxSlots> aiRiskHold_;   // per slot, for readAiState()

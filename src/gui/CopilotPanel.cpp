@@ -47,7 +47,6 @@ const char* const kModeOff = "T\xe1\xba\xaeT";
 const char* const kModeShadow = "B\xc3\x93NG";
 const char* const kModeSuggest = "G\xe1\xbb\xa2I \xc3\x9d";
 const char* const kModeAct = "T\xe1\xbb\xb0 L\xc3\x81I";
-const char* const kActNote = "T\xe1\xbb\xb0 L\xc3\x81I: b\xe1\xba\xa3n sau";
 const char* const kExplainOff = "AI kh\xc3\xb4ng ch\xe1\xba\xa1y. Detector l\xc3\xa0m vi\xe1\xbb\x87" "c nh\xc6\xb0 th\xc6\xb0\xe1\xbb\x9dng.";
 const char* const kExplainShadow = "M\xe1\xba\xa1ng n\xc6\xa1-ron ch\xe1\xba\xa5m \xc4\x91i\xe1\xbb\x83m v\xc3\xa0 ghi log. Kh\xc3\xb4ng \xc4\x91\xe1\xbb\x95i g\xc3\xac tr\xc3\xaan notch.";
 const char* const kExplainSuggest = "AI t\xe1\xbb\xb1 xem bu\xe1\xbb\x95i di\xe1\xbb\x85n khi c\xc3\xb3 s\xe1\xbb\xb1 ki\xe1\xbb\x87n, t\xe1\xbb\x91i \xc4\x91" "a 12 l\xc6\xb0\xe1\xbb\xa3t/gi\xe1\xbb\x9d, d\xc3\xb9ng kho\xc3\xa1 c\xe1\xbb\xa7" "a b\xe1\xba\xa1n. Ch\xe1\xbb\x89 \xc4\x91\xe1\xbb\x81 xu\xe1\xba\xa5t: notch ch\xe1\xbb\x89 \xc4\x91\xe1\xbb\x95i khi b\xe1\xba\xa1n b\xe1\xba\xa5m \xc3\x81P D\xe1\xbb\xa4NG.";
@@ -99,6 +98,25 @@ const char* const kRefHoldActive = "Notch \xc4\x91" "ang \xc4\x91\xc6\xb0\xe1\xb
 const char* const kRefReleaseTooSoon = "V\xe1\xbb\xab" "a nh\xe1\xba\xa3 xong, ch\xe1\xbb\x9d 2 ph\xc3\xbat.";
 const char* const kRefTooManyReleases = "L\xc6\xb0\xe1\xbb\xa3t n\xc3\xa0y \xc4\x91\xc3\xa3 nh\xe1\xba\xa3 \xc4\x91\xe1\xbb\xa7 2 notch.";
 const char* const kRefNotchReleasing = "Notch " "\xc4\x91" "ang " "\xc4\x91\xc6\xb0\xe1\xbb\xa3" "c nh\xe1\xba\xa3, ho\xc3\xa0n t\xc3\xa1" "c l\xe1\xbb\x87nh nh\xe1\xba\xa3 tr\xc6\xb0\xe1\xbb\x9b" "c.";
+const char* const kActNeedsCreds = "T\xe1\xbb\xb0 L\xc3\x81I: c\xe1\xba\xa7n kho\xc3\xa1 API v\xc3\xa0 \xc4\x91\xe1\xbb\x93ng \xc3\xbd chia s\xe1\xba\xbb d\xe1\xbb\xaf li\xe1\xbb\x87u (C\xc3\x80I AI).";
+const char* const kDemoFailures = "T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xc3\xa3 t\xe1\xba\xaft: AI l\xe1\xbb\x97i 3 l\xc6\xb0\xe1\xbb\xa3t li\xc3\xaan ti\xe1\xba\xbfp. M\xe1\xbb\x9f l\xe1\xba\xa1i app \xc4\x91\xe1\xbb\x83 b\xe1\xba\xadt l\xe1\xba\xa1i.";
+const char* const kDemoUndos = "T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xc3\xa3 t\xe1\xba\xaft: b\xe1\xba\xa1n ho\xc3\xa0n t\xc3\xa1" "c 3 l\xe1\xba\xa7n trong 10 ph\xc3\xbat. M\xe1\xbb\x9f l\xe1\xba\xa1i app \xc4\x91\xe1\xbb\x83 b\xe1\xba\xadt l\xe1\xba\xa1i.";
+const char* const kDemoEngine = "T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xc3\xa3 t\xe1\xba\xaft: m\xc3\xa1y chuy\xe1\xbb\x83n BYPASS / SOUNDCHECK ho\xe1\xba\xb7" "c \xc4\x91" "ang \xc4\x91o. M\xe1\xbb\x9f l\xe1\xba\xa1i app \xc4\x91\xe1\xbb\x83 b\xe1\xba\xadt l\xe1\xba\xa1i.";
+const char* const kDemoCredentials = "T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xc3\xa3 t\xe1\xba\xaft: kho\xc3\xa1 API ho\xe1\xba\xb7" "c \xc4\x91\xe1\xbb\x93ng \xc3\xbd chia s\xe1\xba\xbb kh\xc3\xb4ng c\xc3\xb2n. M\xe1\xbb\x9f l\xe1\xba\xa1i app \xc4\x91\xe1\xbb\x83 b\xe1\xba\xadt l\xe1\xba\xa1i.";
+const char* const kDemoWorld = "T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xc3\xa3 t\xe1\xba\xaft: \xc4\x91\xe1\xbb\x95i thi\xe1\xba\xbft b\xe1\xbb\x8b, n\xe1\xba\xa1p preset ho\xe1\xba\xb7" "c xo\xc3\xa1 h\xe1\xba\xbft notch. M\xe1\xbb\x9f l\xe1\xba\xa1i app \xc4\x91\xe1\xbb\x83 b\xe1\xba\xadt l\xe1\xba\xa1i.";
+const char* const kActConfirm = "B\xe1\xba\xadt T\xe1\xbb\xb0 L\xc3\x81I? AI s\xe1\xba\xbd t\xe1\xbb\xb1 \xc4\x91\xc3\xa0o s\xc3\xa2u m\xe1\xbb\x99t b\xe1\xba\xad" "c, gi\xe1\xbb\xaf ho\xe1\xba\xb7" "c nh\xe1\xba\xa3 c\xc3\xa1" "c notch do detector \xc4\x91\xe1\xba\xb7t, kh\xc3\xb4ng bao gi\xe1\xbb\x9d t\xc4\x83ng m\xe1\xbb\xa9" "c. B\xe1\xba\xa1n ho\xc3\xa0n t\xc3\xa1" "c \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c \xe1\xbb\x9f \xc4\x90\xc3\x83 \xc3\x81P D\xe1\xbb\xa4NG.";
+const char* const kActConfirmButton = "X\xc3\x81" "C NH\xe1\xba\xacN";
+const char* const kActCancelButton = "H\xe1\xbb\xa6Y";
+const char* const kActConfirmStatus = "B\xe1\xba\xadt T\xe1\xbb\xb0 L\xc3\x81I?";
+const char* const kExplainAct = "AI t\xe1\xbb\xb1 \xc3\xa1p d\xe1\xbb\xa5ng \xc4\x91\xe1\xbb\x81 xu\xe1\xba\xa5t \xc4\x91\xc3\xa3 qua ki\xe1\xbb\x83m: \xc4\x91\xc3\xa0o s\xc3\xa2u m\xe1\xbb\x99t b\xe1\xba\xad" "c, gi\xe1\xbb\xaf, nh\xe1\xba\xa3 notch do detector \xc4\x91\xe1\xba\xb7t (t\xe1\xbb\x91i \xc4\x91" "a 6 vi\xe1\xbb\x87" "c / 10 ph\xc3\xbat). Ho\xc3\xa0n t\xc3\xa1" "c \xe1\xbb\x9f \xc4\x90\xc3\x83 \xc3\x81P D\xe1\xbb\xa4NG.";
+const char* const kTagAi = "AI";
+const char* const kTagYou = "B\xe1\xba\xa0N";
+const char* const kRefTooManyDeepens = "L\xc6\xb0\xe1\xbb\xa3t n\xc3\xa0y AI \xc4\x91\xc3\xa3 t\xe1\xbb\xb1 \xc4\x91\xc3\xa0o s\xc3\xa2u \xc4\x91\xe1\xbb\xa7 2 notch.";
+const char* const kRefTooManyHolds = "L\xc6\xb0\xe1\xbb\xa3t n\xc3\xa0y AI \xc4\x91\xc3\xa3 t\xe1\xbb\xb1 gi\xe1\xbb\xaf \xc4\x91\xe1\xbb\xa7 2 notch.";
+const char* const kRefNotchActed = "AI \xc4\x91\xc3\xa3 t\xe1\xbb\xb1 x\xe1\xbb\xad l\xc3\xbd notch n\xc3\xa0y trong l\xc6\xb0\xe1\xbb\xa3t n\xc3\xa0y.";
+const char* const kRefRollingLimit = "AI \xc4\x91\xc3\xa3 t\xe1\xbb\xb1 l\xc3\xa0m \xc4\x91\xe1\xbb\xa7 6 vi\xe1\xbb\x87" "c trong 10 ph\xc3\xbat.";
+const char* const kRefDeepenTooSoon = "Notch n\xc3\xa0y v\xe1\xbb\xab" "a \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c AI \xc4\x91\xc3\xa0o s\xc3\xa2u, ch\xe1\xbb\x9d 5 ph\xc3\xbat.";
+const char* const kRefOffLimits = "B\xe1\xba\xa1n v\xe1\xbb\xab" "a ho\xc3\xa0n t\xc3\xa1" "c notch n\xc3\xa0y, AI \xc4\x91\xe1\xbb\x83 y\xc3\xaan 10 ph\xc3\xbat.";
 const char* const kRefHoldAlreadyActive = "Notch \xc4\x91\xc3\xa3 c\xc3\xb3 l\xe1\xbb\x87nh gi\xe1\xbb\xaf AI, ho\xc3\xa0n t\xc3\xa1" "c l\xe1\xbb\x87nh gi\xe1\xbb\xaf tr\xc6\xb0\xe1\xbb\x9b" "c.";
 const char* const kNoticeUndoNewerFirst = "Ho\xc3\xa0n t\xc3\xa1" "c l\xe1\xbb\x87nh m\xe1\xbb\x9bi h\xc6\xa1n tr\xc6\xb0\xe1\xbb\x9b" "c.";
 const char* const kNoticeUndoMeasuring = "\xc4\x90" "ang \xc4\x91o soundcheck, ch\xc6\xb0" "a ho\xc3\xa0n t\xc3\xa1" "c \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c.";
@@ -150,7 +168,7 @@ int segmentOf (AiMode mode)
         case AiMode::Off:     return 0;
         case AiMode::Shadow:  return 1;
         case AiMode::Suggest: return 2;
-        case AiMode::Act:     return 2;   // not selectable in L3a: shown as Suggest
+        case AiMode::Act:     return 3;
     }
     return 1;
 }
@@ -571,7 +589,10 @@ public:
     static std::vector<SentencePart> partsOf (const AiLedgerEntry& e)
     {
         const auto dash = juce::String (" ") + juce::String::charToString ((juce::juce_wchar) 0x2014) + " ";
-        return { { CopilotPanel::entrySentence (e), false }, { dash, false }, { CopilotPanel::entryStateText (e.state), false } };
+        // Lane L3c: WHO did it, as a word (never a colour): "AI" for an autonomous apply, "BAN" for a click.
+        return { { CopilotPanel::entryActorTag (e) + " " + juce::String::charToString ((juce::juce_wchar) 0x00b7) + " "
+                       + CopilotPanel::entrySentence (e), false },
+                 { dash, false }, { CopilotPanel::entryStateText (e.state), false } };
     }
 
     static juce::String joined (const std::vector<SentencePart>& parts)
@@ -782,14 +803,24 @@ CopilotPanel::CopilotPanel()
     // Lane L3a. The Act segment is shown but disabled: dimmed by the theme, no
     // hover or press, and a label beside the switch says why. Its click path can still be
     // driven programmatically, so the handler refuses it too.
-    modeSwitch_.getSegmentForTest (kActSegment).setEnabled (false);
+    modeSwitch_.getSegmentForTest (kActSegment).setEnabled (false);   // until MainComponent says a key + consent exist
     modeSwitch_.onSelected = [this] (int index)
     {
-        if (index == kActSegment || ! juce::isPositiveAndBelow (index, kActSegment))
+        if (! juce::isPositiveAndBelow (index, kActSegment + 1))
         {
-            modeSwitch_.setSelectedIndex (segmentOf (aiMode_));   // refused: the mode does not change
+            modeSwitch_.setSelectedIndex (segmentOf (aiMode_));
             return;
         }
+        if (index == kActSegment)
+        {
+            // Lane L3c. Selecting TU LAI never changes the mode by itself: it opens the one inline confirmation.
+            // A disabled segment (no key / no consent / a breaker took it away) refuses even a programmatic click.
+            modeSwitch_.setSelectedIndex (segmentOf (aiMode_));
+            if (actUsable() && aiMode_ != AiMode::Act)
+                beginActConfirm();
+            return;
+        }
+        endActConfirm();
         const AiMode mode = index == 0 ? AiMode::Off : index == 1 ? AiMode::Shadow : AiMode::Suggest;
         aiMode_ = mode;
         reflectAiMode();
@@ -797,6 +828,18 @@ CopilotPanel::CopilotPanel()
             onAiModeSelected (mode);
     };
     addAndMakeVisible (modeSwitch_);
+
+    // Lane L3c: the inline confirmation (NOT an OS dialog; no async path, so nothing can outlive the panel).
+    // Both buttons live in the status row while it is pending.
+    actConfirmButton_.setButtonText (utf8 (kActConfirmButton));
+    actConfirmButton_.setWantsKeyboardFocus (false);
+    actConfirmButton_.onClick = [this] { confirmAct(); };
+    addChildComponent (actConfirmButton_);
+    actCancelButton_.setButtonText (utf8 (kActCancelButton));
+    actCancelButton_.getProperties().set (juce::Identifier ("azStyle"), "ghost");
+    actCancelButton_.setWantsKeyboardFocus (false);
+    actCancelButton_.onClick = [this] { endActConfirm(); };
+    addChildComponent (actCancelButton_);
 
     dismissAllButton_.setButtonText (utf8 (kDismissAll));
     dismissAllButton_.getProperties().set (juce::Identifier ("azStyle"), "ghost");
@@ -848,7 +891,27 @@ CopilotPanel::~CopilotPanel()
 
 //==============================================================================
 // Lane L3a
-juce::String CopilotPanel::actNoteText() { return utf8 (kActNote); }
+juce::String CopilotPanel::actNoteText() { return utf8 (kActNeedsCreds); }
+juce::String CopilotPanel::demotionText (const AiDemotion cause)
+{
+    switch (cause)
+    {
+        case AiDemotion::ConsecutiveFailures: return utf8 (kDemoFailures);
+        case AiDemotion::HumanUndos:          return utf8 (kDemoUndos);
+        case AiDemotion::EngineOrMeasuring:   return utf8 (kDemoEngine);
+        case AiDemotion::CredentialsLost:     return utf8 (kDemoCredentials);
+        case AiDemotion::WorldChanged:        return utf8 (kDemoWorld);
+    }
+    return utf8 (kDemoWorld);
+}
+juce::String CopilotPanel::actConfirmText()        { return utf8 (kActConfirm); }
+juce::String CopilotPanel::actConfirmStatusText()  { return utf8 (kActConfirmStatus); }
+juce::String CopilotPanel::actConfirmLabel()       { return utf8 (kActConfirmButton); }
+juce::String CopilotPanel::actCancelLabel()        { return utf8 (kActCancelButton); }
+juce::String CopilotPanel::entryActorTag (const AiLedgerEntry& entry)
+{
+    return utf8 (entry.source == AiApplySource::Autonomous ? kTagAi : kTagYou);
+}
 
 // Lane L3b: every fixed sentence. Exhaustive switches (no default): a new enumerator is a compiler warning
 // here and a failing loop in the tests, never a blank line on the console.
@@ -898,6 +961,12 @@ juce::String CopilotPanel::refusalText (const AiRefusal refusal)
         case AiRefusal::TooManyReleasesInTurn:  return utf8 (kRefTooManyReleases);
         case AiRefusal::NotchReleasing:         return utf8 (kRefNotchReleasing);
         case AiRefusal::HoldAlreadyActive:      return utf8 (kRefHoldAlreadyActive);
+        case AiRefusal::TooManyDeepensInTurn:   return utf8 (kRefTooManyDeepens);
+        case AiRefusal::TooManyHoldsInTurn:     return utf8 (kRefTooManyHolds);
+        case AiRefusal::NotchActedThisTurn:     return utf8 (kRefNotchActed);
+        case AiRefusal::RollingLimitReached:    return utf8 (kRefRollingLimit);
+        case AiRefusal::NotchDeepenTooSoon:     return utf8 (kRefDeepenTooSoon);
+        case AiRefusal::NotchOffLimits:         return utf8 (kRefOffLimits);
     }
     return utf8 (kNoticeNotApplied);
 }
@@ -979,7 +1048,7 @@ juce::String CopilotPanel::explainerFor (const AiMode mode)
         case AiMode::Off:     return utf8 (kExplainOff);
         case AiMode::Shadow:  return utf8 (kExplainShadow);
         case AiMode::Suggest: return utf8 (kExplainSuggest);
-        case AiMode::Act:     return utf8 (kExplainSuggest);   // not reachable in L3a (shown as Suggest)
+        case AiMode::Act:     return utf8 (kExplainAct);
     }
     return {};
 }
@@ -1012,14 +1081,92 @@ juce::String CopilotPanel::proposalSentence (const ShownProposal& proposal)
 void CopilotPanel::reflectAiMode()
 {
     modeSwitch_.setSelectedIndex (segmentOf (aiMode_));
-    explainerText_ = explainerFor (aiMode_);
+    explainerText_ = confirmPending_ ? actConfirmText() : explainerFor (aiMode_);
     repaint (explainerBounds_);
 }
 
 void CopilotPanel::setAiMode (const AiMode mode)
 {
-    aiMode_ = mode == AiMode::Act ? AiMode::Suggest : mode;
+    // The mode comes from MainComponent; whatever it says wins over a pending confirmation.
+    const bool hadConfirm = confirmPending_;
+    confirmPending_ = false;
+    aiMode_ = mode;
     reflectAiMode();
+    if (hadConfirm)
+        refreshAfterConfirmChange();
+}
+
+// ---- Lane L3c: TU LAI availability and the inline confirmation --------------------------------------------
+bool CopilotPanel::actUsable() const
+{
+    return actAvailable_ && ! actLockedBy_.has_value();
+}
+
+void CopilotPanel::setActAvailability (const bool available, const std::optional<AiDemotion> lockedBy)
+{
+    const bool wasPending = confirmPending_;
+    if (available == actAvailable_ && lockedBy == actLockedBy_)
+        return;
+    actAvailable_ = available;
+    actLockedBy_ = lockedBy;
+    modeSwitch_.getSegmentForTest (kActSegment).setEnabled (actUsable());
+    if (! actUsable())
+        confirmPending_ = false;   // the precondition went away under a pending confirmation: it can no longer be answered
+    reflectAiMode();
+    if (wasPending && ! confirmPending_)
+        refreshAfterConfirmChange();
+    else
+        resized();   // the label beside the switch changes with the reason
+}
+
+juce::String CopilotPanel::currentActNote() const
+{
+    if (actLockedBy_)
+        return demotionText (*actLockedBy_);
+    if (! actAvailable_)
+        return actNoteText();
+    return {};
+}
+
+void CopilotPanel::beginActConfirm()
+{
+    if (! actUsable() || aiMode_ == AiMode::Act)
+        return;
+    confirmPending_ = true;
+    reflectAiMode();
+    refreshAfterConfirmChange();
+}
+
+void CopilotPanel::endActConfirm()
+{
+    if (! confirmPending_)
+        return;
+    confirmPending_ = false;
+    reflectAiMode();
+    refreshAfterConfirmChange();
+}
+
+void CopilotPanel::confirmAct()
+{
+    if (! confirmPending_ || ! actUsable())
+    {
+        endActConfirm();
+        return;
+    }
+    confirmPending_ = false;
+    aiMode_ = AiMode::Act;
+    reflectAiMode();
+    refreshAfterConfirmChange();
+    if (onAiModeSelected != nullptr)
+        onAiModeSelected (AiMode::Act);
+}
+
+void CopilotPanel::refreshAfterConfirmChange()
+{
+    actConfirmButton_.setVisible (confirmPending_);
+    actCancelButton_.setVisible (confirmPending_);
+    resized();
+    repaint();
 }
 
 void CopilotPanel::setSupervisorStatus (const juce::String& text)
@@ -1224,14 +1371,19 @@ int CopilotPanel::getContentHeightForTest() const { return content_->getHeight()
 
 // The explainer is measured with the real font at the panel's width, over ALL
 // the texts it can show, so switching mode never makes the layout jump.
-static int explainerHeightFor (const int width)
+static int explainerHeightFor (const int width, const bool includeConfirm = false)
 {
     int h = 0;
-    for (const auto mode : { AiMode::Off, AiMode::Shadow, AiMode::Suggest })
+    juce::StringArray texts;
+    for (const auto mode : { AiMode::Off, AiMode::Shadow, AiMode::Suggest, AiMode::Act })
+        texts.add (CopilotPanel::explainerFor (mode));
+    if (includeConfirm)
+        texts.add (CopilotPanel::actConfirmText());
+    for (const auto& t : texts)
     {
         juce::AttributedString as;
         as.setWordWrap (juce::AttributedString::byWord);
-        as.append (CopilotPanel::explainerFor (mode), az::theme::baseFont (kExplainerSize), az::theme::dim);
+        as.append (t, az::theme::baseFont (kExplainerSize), az::theme::dim);
         juce::TextLayout layout;
         layout.createLayout (as, (float) juce::jmax (1, width - (int) (kLeftPad + kRightPad)));
         h = juce::jmax (h, (int) std::ceil (layout.getHeight()));
@@ -1271,9 +1423,9 @@ void CopilotPanel::resized()
 
     // Why TU LAI is disabled, always visible: a dim label right after the switch
     // on the same row; when that row is too narrow it drops to the explainer band.
-    const bool actDisabled = ! modeSwitch_.getSegmentForTest (kActSegment).isEnabled();
-    const int noteW = actDisabled
-                          ? juce::roundToInt (az::theme::stringWidth (az::theme::baseFont (kExplainerSize), actNoteText())) + 4
+    const auto actNote = currentActNote();
+    const int noteW = actNote.isNotEmpty()
+                          ? juce::roundToInt (az::theme::stringWidth (az::theme::baseFont (kExplainerSize), actNote)) + 4
                           : 0;
     actNoteBounds_ = {};
     bool noteDropped = false;
@@ -1310,7 +1462,9 @@ void CopilotPanel::resized()
 
     // While there is something to act on (a proposal or an undoable entry) the one-line
     // explainer gives its row to the list: the panel is short and the list scrolls.
-    explainerBounds_ = actionable_ ? juce::Rectangle<int>() : area.removeFromTop (explainerHeightFor (getWidth()));
+    // (a pending TU LAI confirmation needs its sentence on screen, whatever the list holds)
+    explainerBounds_ = (actionable_ && ! confirmPending_) ? juce::Rectangle<int>()
+                                                          : area.removeFromTop (explainerHeightFor (getWidth(), confirmPending_));
     if (noteDropped)
     {
         // Too narrow for the label beside the switch: one extra dim line in the explainer band.
@@ -1338,7 +1492,19 @@ void CopilotPanel::layoutChip()
 {
     auto row = statusBounds_.withTrimmedLeft ((int) kLeftPad).withTrimmedRight ((int) kRightPad);
     chipBounds_ = {};
-    if (chipText_.isNotEmpty() && ! row.isEmpty())
+    if (confirmPending_)
+    {
+        // Lane L3c: XAC NHAN / HUY take the right end of the status row; the chip steps aside.
+        const auto font = az::theme::legendFont (az::theme::columnFontSize, true, az::theme::trackingColumn);
+        const auto w = [&font] (const juce::String& t) { return juce::roundToInt (az::theme::stringWidth (font, t)) + 28; };
+        const int cancelW = w (actCancelButton_.getButtonText());
+        const int confirmW = w (actConfirmButton_.getButtonText());
+        actCancelButton_.setBounds (row.removeFromRight (cancelW).withSizeKeepingCentre (cancelW, kButtonHeight));
+        row.removeFromRight (kButtonGap);
+        actConfirmButton_.setBounds (row.removeFromRight (confirmW).withSizeKeepingCentre (confirmW, kButtonHeight));
+        row.removeFromRight (kChipGap);
+    }
+    else if (chipText_.isNotEmpty() && ! row.isEmpty())
     {
         const int wanted = juce::roundToInt (az::theme::stringWidth (az::theme::baseFont (kExplainerSize), chipText_)) + 4;
         const int w = juce::jmin (wanted, row.getWidth() / 2);
@@ -1482,7 +1648,7 @@ void CopilotPanel::paint (juce::Graphics& g)
     {
         g.setColour (dim);
         g.setFont (baseFont (kExplainerSize));
-        g.drawText (actNoteText(), actNoteBounds_, juce::Justification::centredLeft, false);
+        g.drawText (currentActNote(), actNoteBounds_, juce::Justification::centredLeft, false);
     }
 
     // Lane L3a: the one-line explainer under the title, in the secondary colour:
@@ -1506,14 +1672,14 @@ void CopilotPanel::paint (juce::Graphics& g)
     // Lane L3b: the outcome of the last APPLY / UNDO click replaces the status line (and the chip)
     // for a few seconds: one fixed sentence, never model text.
     const bool noticeShown = noticeText_.isNotEmpty();
-    g.setColour (noticeShown ? (noticeWarning_ ? warn : text) : (problem ? warn : dim));
+    g.setColour (confirmPending_ ? text : noticeShown ? (noticeWarning_ ? warn : text) : (problem ? warn : dim));
     g.setFont (baseFont (13.0f));
-    g.drawText (noticeShown ? noticeText_ : statusText_,
+    g.drawText (confirmPending_ ? actConfirmStatusText() : noticeShown ? noticeText_ : statusText_,
                 noticeShown ? statusBounds_.withTrimmedLeft ((int) kLeftPad).withTrimmedRight ((int) kRightPad) : statusTextBounds_,
                 juce::Justification::centredLeft, true);
 
     // The supervisor chip: text straight from AiSupervisor::statusText().
-    if (! noticeShown && chipText_.isNotEmpty() && ! chipBounds_.isEmpty())
+    if (! noticeShown && ! confirmPending_ && chipText_.isNotEmpty() && ! chipBounds_.isEmpty())
     {
         g.setColour (dim);
         g.setFont (baseFont (kExplainerSize));

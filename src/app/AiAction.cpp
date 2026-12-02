@@ -223,8 +223,27 @@ const char* aiRefusalName (AiRefusal refusal) noexcept
         case AiRefusal::TooManyReleasesInTurn: return "too_many_releases_in_turn";
         case AiRefusal::NotchReleasing:    return "notch_releasing";
         case AiRefusal::HoldAlreadyActive: return "hold_already_active";
+        case AiRefusal::TooManyDeepensInTurn: return "too_many_deepens_in_turn";
+        case AiRefusal::TooManyHoldsInTurn:   return "too_many_holds_in_turn";
+        case AiRefusal::NotchActedThisTurn:   return "notch_acted_this_turn";
+        case AiRefusal::RollingLimitReached:  return "rolling_limit_reached";
+        case AiRefusal::NotchDeepenTooSoon:   return "notch_deepen_too_soon";
+        case AiRefusal::NotchOffLimits:       return "notch_off_limits";
     }
     return "unknown_nid";
+}
+
+const char* aiDemotionName (AiDemotion cause) noexcept
+{
+    switch (cause)
+    {
+        case AiDemotion::ConsecutiveFailures: return "consecutive_failures";
+        case AiDemotion::HumanUndos:          return "human_undos";
+        case AiDemotion::EngineOrMeasuring:   return "engine_or_measuring";
+        case AiDemotion::CredentialsLost:     return "credentials_lost";
+        case AiDemotion::WorldChanged:        return "world_changed";
+    }
+    return "world_changed";
 }
 
 const char* aiDecisionName (AiDecision decision) noexcept
@@ -484,6 +503,27 @@ std::optional<AiRefusal> validateApply (const AiProposal& proposal, std::uint32_
             return AiRefusal::NotchReleasing;
         if (notch->held)
             return AiRefusal::HoldAlreadyActive;   // a second hold would replace the first
+    }
+
+    // Lane L3c: the limits of an AUTONOMOUS apply. Every comparison fails closed; the checks come after
+    // all the rules a human click is also held to. A human click skips this block entirely.
+    if (source == AiApplySource::Autonomous)
+    {
+        if (policy.offLimitsUntilMs && policy.nowMs < *policy.offLimitsUntilMs)
+            return AiRefusal::NotchOffLimits;
+        if (policy.autoActionsOnNotchThisTurn >= kAiMaxActionsPerNotchPerTurn)
+            return AiRefusal::NotchActedThisTurn;
+        if (proposal.tool == Tool::Deepen)
+        {
+            if (policy.autoDeepensThisTurn >= kAiMaxDeepensPerTurn)
+                return AiRefusal::TooManyDeepensInTurn;
+            if (policy.lastAutoDeepenOnNotchMs && policy.nowMs - *policy.lastAutoDeepenOnNotchMs < kAiDeepenGapPerNotchMs)
+                return AiRefusal::NotchDeepenTooSoon;
+        }
+        else if (proposal.tool == Tool::Hold && policy.autoHoldsThisTurn >= kAiMaxHoldsPerTurn)
+            return AiRefusal::TooManyHoldsInTurn;
+        if (policy.autoAppliedInWindow >= kAiMaxAutonomousPerWindow)
+            return AiRefusal::RollingLimitReached;
     }
 
     return std::nullopt;

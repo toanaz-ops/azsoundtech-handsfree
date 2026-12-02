@@ -676,7 +676,7 @@ TEST (AiSupervisorBlockers, ATriggerDuringAnAskIsDeferredThenFired)
     EXPECT_EQ (r.stateFile()["trigger"].toString(), "recurring_bin");
 }
 
-TEST (AiSupervisorBlockers, NothingRunsBelowSuggestAndActIsClampedToSuggest)
+TEST (AiSupervisorBlockers, NothingRunsBelowSuggestAndActIsHonouredAsAct)
 {
     for (const auto mode : { AiMode::Off, AiMode::Shadow })
     {
@@ -693,11 +693,12 @@ TEST (AiSupervisorBlockers, NothingRunsBelowSuggestAndActIsClampedToSuggest)
 
     Rig r (AiMode::Act);
     EXPECT_EQ (r.sup->requestedMode(), AiMode::Act);
-    EXPECT_EQ (r.sup->effectiveLlmMode(), AiMode::Suggest);
-    EXPECT_EQ (r.sup->effectiveNetworkMode(), AiMode::Shadow);
+    EXPECT_EQ (r.sup->effectiveLlmMode(), AiMode::Act) << "lane L3c: the LLM's ceiling is Act";
+    EXPECT_EQ (r.sup->effectiveNetworkMode(), AiMode::Shadow) << "the network stays in the shadow (C2)";
     r.startManual();
     ASSERT_EQ (r.calls(), 1);
-    EXPECT_EQ (r.stateFile()["ai_mode"].toString(), "suggest") << "L3a never tells the sidecar it may act";
+    EXPECT_EQ (r.stateFile()["ai_mode"].toString(), "act");
+    EXPECT_FALSE (r.stateFile()["limits"].isVoid()) << "in Act the model is shown the limits it is held to";
 }
 
 //==============================================================================
@@ -1099,7 +1100,7 @@ TEST (AiSupervisorGeneration, AModeChangeIsLoggedWithTheEffectiveModes)
     const auto e = r.events ("ai_mode");
     ASSERT_EQ (e.size(), 1u);
     EXPECT_EQ (e[0]["mode"].toString(), "act");
-    EXPECT_EQ (e[0]["effective_llm"].toString(), "suggest");
+    EXPECT_EQ (e[0]["effective_llm"].toString(), "act");
     EXPECT_EQ (e[0]["effective_network"].toString(), "shadow");
     r.sup->setRequestedMode (AiMode::Act);
     EXPECT_EQ (r.events ("ai_mode").size(), 1u) << "no change, no event";
