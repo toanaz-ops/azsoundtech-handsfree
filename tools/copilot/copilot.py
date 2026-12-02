@@ -809,7 +809,9 @@ def _state_enum(d: dict, key: str, allowed: tuple, what: str) -> str:
 
 LIMIT_KEYS = ("max_deepens_per_turn", "max_holds_per_turn", "max_releases_per_turn",
               "max_actions_per_notch_per_turn", "max_applied_per_window", "window_s", "applied_in_window",
-              "deepen_gap_s", "min_release_gap_s", "undo_off_limits_s")
+              "deepen_gap_s", "min_release_gap_s", "undo_off_limits_s",
+              "max_holds_per_notch_per_window", "hold_window_s", "undo_breaker_count", "undo_breaker_window_s")
+NOTCH_LOCK_KEYS = ("deepen_locked_s", "off_limits_s", "holds_left")   # all three or none
 
 
 def _validate_limits(limits: object) -> None:
@@ -829,6 +831,8 @@ def validate_state(doc: object) -> dict:
     if isinstance(doc, dict) and "limits" in doc:
         top_keys += ("limits",)
     top = _state_keys(doc, top_keys, "top level")
+    act_fields = "limits" in top
+    lock_flags: set = set()   # per notch: did it carry the lock fields
     if "limits" in top:
         _validate_limits(top["limits"])
     if not _is_int(top["schema"]) or top["schema"] != STATE_SCHEMA:
@@ -860,10 +864,13 @@ def validate_state(doc: object) -> dict:
             notch_keys = ("nid", "lane", "index", "hz", "q", "depth_db", "ceiling_db",
                           "next_rung_db", "origin", "placed_by", "last_changed_by", "seen_s",
                           "hold_s", "verdict")
-            if isinstance(n, dict) and ("deepen_locked_s" in n or "off_limits_s" in n):
-                notch_keys += ("deepen_locked_s", "off_limits_s")   # both or neither
+            if isinstance(n, dict) and any(k in n for k in NOTCH_LOCK_KEYS):
+                notch_keys += NOTCH_LOCK_KEYS   # all or none
+                lock_flags.add(True)
+            else:
+                lock_flags.add(False)
             n = _state_keys(n, notch_keys, "a notch")
-            for k in ("deepen_locked_s", "off_limits_s"):
+            for k in NOTCH_LOCK_KEYS:
                 if k in n:
                     _state_int(n, k, 0, 10 ** 6, "notch")
             nid = _state_int(n, "nid", 0, 2 ** 32 - 1, "notch")
@@ -885,6 +892,10 @@ def validate_state(doc: object) -> dict:
             _state_num(n, "seen_s", 0.0, 1e8, "notch")
             _state_num(n, "hold_s", 0.0, 1e8, "notch")
             _state_enum(n, "verdict", VERDICTS, "notch")
+    # D20: the act-only fields travel with act mode and with nothing else. An act file without `limits` (an older
+    # app) would leave the model blind to the rules it is held to: refuse it rather than guess.
+    if act_fields != (top["ai_mode"] == "act") or lock_flags - {top["ai_mode"] == "act"}:
+        raise StateError("state: limits and the per-notch locks belong to ai_mode act, and only to it")
     return doc
 
 
@@ -926,19 +937,47 @@ the notch: the notch itself may be much older.
 - propose_release: only for a notch you have evidence is false (a FALSE verdict in the log, or long \
 silence at that frequency with no recurrence). ONLY when the slot's ring_risk is exactly "low": \
 "rising", "critical" and "na" (unknown) are all refused.
-- At most a few proposals per turn; call no_action when nothing is needed. Finish after recording.
+- At most a few proposals per turn; call no_action when nothing is needed. Finish after recording."""
+
+ACT_SYSTEM_ADDENDUM = """
 
 When current_state.ai_mode is "act" the app APPLIES a proposal that passes its checks IMMEDIATELY, with no \
-human looking first (the operator can only take it back afterwards, and three take-backs in ten minutes \
-switch you off for the session). So record only what you would be comfortable having already happened, \
-and prefer no_action. current_state.limits lists what the app refuses whatever you ask: per turn at most \
-max_deepens_per_turn deepens, max_holds_per_turn holds and max_releases_per_turn releases, only \
-max_actions_per_notch_per_turn action on any one notch, at most max_applied_per_window applied actions in \
-window_s seconds across the whole app (applied_in_window already used), a notch deepened again only after \
-deepen_gap_s seconds, and releases min_release_gap_s seconds apart. A notch with deepen_locked_s above 0 \
-cannot be deepened for that many more seconds; a notch with off_limits_s above 0 is one the operator just \
-took an action back on: do not propose ANYTHING for it. Anything beyond a limit is shown to the operator as \
-a suggestion instead of being applied, which wastes a turn."""
+human looking first (the operator can only take it back afterwards, and {undo_breaker_count} take-backs in \
+{undo_breaker_minutes} minutes switch you off for the session). So record only what you would be comfortable \
+having already happened, and prefer no_action. The app refuses, whatever you ask: more than \
+{max_deepens_per_turn} deepens, {max_holds_per_turn} holds or {max_releases_per_turn} releases in one turn; \
+more than {max_actions_per_notch_per_turn} action on any one notch in one turn; more than \
+{max_applied_per_window} applied actions in {window_minutes} minutes across the whole app ({applied_in_window} \
+already used); a notch deepened again within {deepen_gap_minutes} minutes; more than \
+{max_holds_per_notch_per_window} holds of one notch in {hold_window_minutes} minutes; releases less than \
+{min_release_gap_s} seconds apart. A notch with deepen_locked_s above 0 cannot be deepened for that many more \
+seconds; a notch with holds_left 0 cannot be held; a notch with off_limits_s above 0 is one the operator just \
+took an action back on: do not propose ANYTHING for it. Anything beyond a limit is shown to the operator as a \
+suggestion instead of being applied, which wastes a turn."""
+
+ACT_STATE_DESCRIPTION_SUFFIX = (" In act mode the state also carries `limits` (what the app refuses) and, per notch, "
+                                "deepen_locked_s, off_limits_s and holds_left.")
+
+
+def act_system_prompt(state: dict) -> str:
+    """The Suggest prompt, verbatim, plus (only in act mode) the addendum with the app's own numbers."""
+    lim = state["limits"]
+    return SUPERVISE_SYSTEM_PROMPT + ACT_SYSTEM_ADDENDUM.format(
+        undo_breaker_count=lim["undo_breaker_count"], undo_breaker_minutes=lim["undo_breaker_window_s"] // 60,
+        max_deepens_per_turn=lim["max_deepens_per_turn"], max_holds_per_turn=lim["max_holds_per_turn"],
+        max_releases_per_turn=lim["max_releases_per_turn"],
+        max_actions_per_notch_per_turn=lim["max_actions_per_notch_per_turn"],
+        max_applied_per_window=lim["max_applied_per_window"], window_minutes=lim["window_s"] // 60,
+        applied_in_window=lim["applied_in_window"], deepen_gap_minutes=lim["deepen_gap_s"] // 60,
+        max_holds_per_notch_per_window=lim["max_holds_per_notch_per_window"],
+        hold_window_minutes=lim["hold_window_s"] // 60, min_release_gap_s=lim["min_release_gap_s"])
+
+
+def act_tool_specs() -> dict:
+    specs = {k: dict(v) for k, v in SUPERVISE_TOOL_SPECS.items()}
+    specs["current_state"]["description"] += ACT_STATE_DESCRIPTION_SUFFIX
+    return specs
+
 
 SUPERVISE_USER_PROMPT = ("Review the current state (current_state) and the session log with the read-only "
                          "tools, then record your proposals with the recording tools, or call no_action.")
@@ -959,8 +998,7 @@ SUPERVISE_TOOL_SPECS: dict[str, dict] = {
         "description": "The app's state right now: modes, bin width, and per slot the ring risk and "
                        "every notch (nid, hz, q, depth, ceiling, next_rung_db = the only depth propose_deepen "
                        "may target or null, origin, who placed / changed it, seen_s = seconds since the "
-                       "supervisor first observed the notch, NOT the notch's true age, hold, verdict; in act mode also "
-                       "`limits` and per notch deepen_locked_s / off_limits_s).",
+                       "supervisor first observed the notch, NOT the notch's true age, hold, verdict).",
         "parameters": _NO_ARGS},
     "propose_deepen": {
         "raw": True,
@@ -1070,6 +1108,9 @@ class Supervisor:
                              "expect_hz": float(args["expect_hz"]), "target_db": float(target),
                              "reason": args["reason"]}, args["nid"])
 
+    def _notch_of(self, nid) -> dict:
+        return self._notches[nid][1]
+
     def propose_hold(self, args: dict) -> str:
         _, _, err = self._target(args, ("nid", "expect_hz", "hold_s", "reason"))
         if err:
@@ -1079,6 +1120,8 @@ class Supervisor:
         hold = args["hold_s"]
         if not _is_int(hold) or not HOLD_S_MIN <= hold <= HOLD_S_MAX:
             return self._reject("bad_hold_s")
+        if self._notch_of(args["nid"]).get("holds_left", 1) <= 0:
+            return self._reject("hold_budget_spent")   # lane L3c (D20): the app would refuse a third hold in an hour
         return self._record({"tool": "propose_hold", "nid": args["nid"],
                              "expect_hz": float(args["expect_hz"]), "hold_s": hold,
                              "reason": args["reason"]}, args["nid"])
@@ -1114,7 +1157,9 @@ def build_supervise_toolset(events: list[dict], state: dict) -> ToolSet:
     funcs.update({"current_state": sup.current_state, "propose_deepen": sup.propose_deepen,
                   "propose_hold": sup.propose_hold, "propose_release": sup.propose_release,
                   "no_action": sup.no_action})
-    return ToolSet(SUPERVISE_SYSTEM_PROMPT, SUPERVISE_TOOL_SPECS, funcs,
+    act = state["ai_mode"] == "act"   # D20: in Suggest the model-side request is the one origin/main sent, byte for byte
+    return ToolSet(act_system_prompt(state) if act else SUPERVISE_SYSTEM_PROMPT,
+                   act_tool_specs() if act else SUPERVISE_TOOL_SPECS, funcs,
                    allow_empty_reply=True, supervisor=sup,
                    max_iterations=SUPERVISE_MAX_ITERATIONS)
 

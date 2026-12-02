@@ -2013,10 +2013,14 @@ class ActStateFixture(unittest.TestCase):
         self.bad(lambda s: s["limits"].update(applied_in_window=1.5), "applied_in_window")
         self.bad(lambda s: s.update(limits=[]), "limits")
 
-    def test_notch_locks_come_as_a_pair_and_are_non_negative_integers(self):
-        self.bad(lambda s: s["slots"][0]["notches"][0].pop("off_limits_s"), "missing keys")
-        self.bad(lambda s: s["slots"][0]["notches"][0].pop("deepen_locked_s"), "missing keys")
+    def test_notch_locks_come_as_a_triple_and_are_non_negative_integers(self):
+        for k in ("off_limits_s", "deepen_locked_s", "holds_left"):
+            self.bad(lambda s, k=k: s["slots"][0]["notches"][0].pop(k), "missing keys")
         self.bad(lambda s: s["slots"][0]["notches"][0].update(deepen_locked_s=-1), "deepen_locked_s")
+
+    def test_the_act_fields_belong_to_act_mode_only(self):
+        self.bad(lambda s: s.update(ai_mode="suggest"), "belong to ai_mode act")
+        self.bad(lambda s: s.pop("limits"), "belong to ai_mode act")
 
     def test_the_sidecar_refuses_what_the_app_would_refuse(self):
         sup = copilot.Supervisor(copilot.load_state(ACT_STATE_FIXTURE))
@@ -2024,9 +2028,38 @@ class ActStateFixture(unittest.TestCase):
         self.assertTrue(sup.propose_hold({"nid": 3, "expect_hz": 500.0, "hold_s": 60,
                                           "reason": "show_in_progress"})
                         .startswith("rejected: notch_off_limits"))
-        self.assertEqual(sup.propose_hold({"nid": 2, "expect_hz": 2000.0, "hold_s": 60,
+        self.assertTrue(sup.propose_hold({"nid": 2, "expect_hz": 2000.0, "hold_s": 60,
+                                          "reason": "show_in_progress"})
+                        .startswith("rejected: hold_budget_spent"))
+        self.assertEqual(sup.propose_hold({"nid": 1, "expect_hz": 1000.0, "hold_s": 60,
                                            "reason": "show_in_progress"}), "queued")
-        self.assertEqual(sup.propose_deepen(deepen(nid=2, hz=2000.0, target=-24.0)).split(":")[0], "rejected")
+
+
+class SuggestRequestIsUnchanged(unittest.TestCase):
+    """D20: in Suggest the model-side request (system prompt, tool specs, state text) is byte-identical to the
+    one origin/main sent before lane L3c. The fixture was produced from origin/main's own strings."""
+
+    PIN = ROOT / "tests" / "fixtures" / "supervise-suggest-request-main.json"
+
+    def test_system_prompt_tool_specs_and_state_are_the_origin_main_ones(self):
+        pin = json.loads(self.PIN.read_text(encoding="utf-8"))
+        st = copilot.load_state(STATE_FIXTURE)
+        ts = copilot.build_supervise_toolset([], st)
+        self.assertEqual(ts.system, pin["system"])
+        self.assertEqual(json.loads(json.dumps(ts.specs)), pin["specs"])
+        self.assertEqual(ts.funcs["current_state"](), pin["current_state"])
+
+    def test_act_adds_to_the_prompt_and_the_numbers_come_from_the_state_file(self):
+        pin = json.loads(self.PIN.read_text(encoding="utf-8"))
+        st = json.loads(ACT_STATE_FIXTURE.read_text(encoding="utf-8"))
+        st["limits"]["max_applied_per_window"] = 9
+        st["limits"]["undo_breaker_count"] = 4
+        ts = copilot.build_supervise_toolset([], copilot.validate_state(st))
+        self.assertTrue(ts.system.startswith(pin["system"]))
+        self.assertIn("more than 9 applied actions", ts.system)
+        self.assertIn("4 take-backs", ts.system)
+        self.assertIn("holds_left", ts.specs["current_state"]["description"])
+        self.assertNotEqual(ts.specs["current_state"]["description"], pin["specs"]["current_state"]["description"])
 
 
 class SuperviseDeadline(CliHarness):
