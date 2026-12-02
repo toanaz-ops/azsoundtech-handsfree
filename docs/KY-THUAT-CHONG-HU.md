@@ -1048,13 +1048,17 @@ app kill tiến trình ở 105 s (`kWatchdogMs`, `static_assert` ≥ hạn + 10 
 thuần chính sách: đề xuất cũ (`epoch` lệch: restart thiết bị, nạp preset, CLEAR ALL, đổi mode engine, đổi nấc AI,
 rút đồng ý), engine không ở AUTO, lane M đang đo, nấc AI dưới `GỢI Ý`, nhả khi nguy cơ hú còn (điểm ≥ 0,55 ×
 `kConfirmScore` = 0,385, hoặc mức giữ 750 ms không thấp), đang có nhả / hold, lần nhả trước < 120 s, lần nhả thứ 3 của cùng
-một lượt. Controller kiểm lại lần nữa dưới khoá mô hình. Mức đổi: **đào sâu** ≤ 6 dB (đúng bậc kế tiếp, trong trần,
-dốc 10 ms giữ trạng thái bộ lọc, không đổi Q); **hold** 0 dB (30–600 s đồng hồ yên lặng đứng yên); **nhả** một bậc mỗi
-10 s, tổng ≥ 30 s từ −24 dB, không bao giờ vượt độ sâu notch đó đang có. `LLM` vẫn bị trần `kLlmAiCeiling = Suggest`
+một lượt, đào sâu / hold trên notch đang nhả (`notch_releasing`), hold lần hai (`hold_already_active`). Controller kiểm lại lần nữa dưới khoá mô hình. Mức đổi: **đào sâu** ≤ 6 dB (đúng bậc kế tiếp, trong trần,
+dốc 10 ms giữ trạng thái bộ lọc, không đổi Q); **hold** 0 dB (30–600 s đồng hồ yên lặng đứng yên); **nhả** bậc đầu
+**10 s sau cú bấm** (đồng hồ yên lặng được ĐẶT, không cộng dồn, nên một cú bấm ngay sau bậc của thang thường vẫn chờ đủ 10 s),
+rồi một bậc mỗi 10 s (−12 xoá sau 20 s, −24 xoá sau 40 s), không bao giờ vượt độ sâu notch đó đang có. **Hoàn tác** chỉ trả về
+độ sâu < 0 dB và nông hơn tối đa một bậc; hoàn tác nhả đào lại tối đa MỘT bậc mỗi lần bấm; mục cũ bị chặn khi còn mục đào sâu
+mới hơn trên cùng notch (`HOÀN TÁC HẾT AI` đi ngược chuỗi nên vẫn chạy); từ chối khi lane M đang đo / engine ở SOUNDCHECK (BYPASS
+thì được — tap vẫn nuôi detector và có người ngồi bàn); lane M bắt đầu đo gọi `invalidate()` (huỷ nhả đang leo). `LLM` vẫn bị trần `kLlmAiCeiling = Suggest`
 chặn tự áp dụng (`ModeBelowAct`) tới lane L3c.
 
-**Giao diện (không có logic mới về âm thanh).** `AiSupervisor::applyVerdicts()` (chỉ đọc, đệm ≤ 500 ms theo khoá
-{sổ đề xuất, epoch, nấc, kích thước sổ hoàn tác}) trả cho mỗi đề xuất "áp dụng được không / vì sao không"; `ÁP DỤNG`
+**Giao diện (không có logic mới về âm thanh).** `AiSupervisor::applyVerdicts()` (chỉ đọc thật sự: kiểm trên trạng thái tick giám sát gần nhất đã chụp, KHÔNG gọi `readState()` —
+vì `MainComponent::readAiState` đổi `aiRiskHold_`) trả cho mỗi đề xuất "áp dụng được không / vì sao không"; `ÁP DỤNG`
 sáng theo nó và câu từ chối là **một câu cố định cho mỗi giá trị** của `AiRefusal` (và của trạng thái controller,
 `AiApplyStatus`) — vòng test đi qua mọi enumerator. Nút hành động trên **id** (không phải số thứ tự dòng); dòng đã biến
 mất giữa lúc vẽ và lúc bấm thì lặng im. Đề xuất và sổ chung một vùng danh sách (công tắc hàng tiêu đề) vì phần

@@ -221,6 +221,8 @@ const char* aiRefusalName (AiRefusal refusal) noexcept
         case AiRefusal::HoldActive:        return "hold_active";
         case AiRefusal::ReleaseTooSoon:    return "release_too_soon";
         case AiRefusal::TooManyReleasesInTurn: return "too_many_releases_in_turn";
+        case AiRefusal::NotchReleasing:    return "notch_releasing";
+        case AiRefusal::HoldAlreadyActive: return "hold_already_active";
     }
     return "unknown_nid";
 }
@@ -235,6 +237,9 @@ const char* aiDecisionName (AiDecision decision) noexcept
         case AiDecision::Stale:     return "stale";
         case AiDecision::Applied:   return "applied";
         case AiDecision::Undone:    return "undone";
+        case AiDecision::Superseded: return "superseded";
+        case AiDecision::Invalidated: return "invalidated";
+        case AiDecision::UndoRefused: return "undo_refused";
     }
     return "dismissed";
 }
@@ -467,8 +472,19 @@ std::optional<AiRefusal> validateApply (const AiProposal& proposal, std::uint32_
         if (policy.releasesAppliedThisTurn >= kAiMaxReleasesPerTurn)
             return AiRefusal::TooManyReleasesInTurn;
     }
-    else if (proposal.tool == Tool::Hold && notch->supervisorRelease)
-        return AiRefusal::ReleaseRunning;
+    else if (proposal.tool == Tool::Deepen)
+    {
+        // The ladder would take the rung back ~10 s later and end in a supervisor_release clear.
+        if (notch->supervisorRelease)
+            return AiRefusal::NotchReleasing;
+    }
+    else if (proposal.tool == Tool::Hold)
+    {
+        if (notch->supervisorRelease)
+            return AiRefusal::NotchReleasing;
+        if (notch->held)
+            return AiRefusal::HoldAlreadyActive;   // a second hold would replace the first
+    }
 
     return std::nullopt;
 }

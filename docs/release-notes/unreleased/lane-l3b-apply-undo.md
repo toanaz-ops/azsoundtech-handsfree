@@ -11,14 +11,17 @@
 >   thái bộ lọc, không "cạch"), **không bao giờ sâu hơn trần hiện có, không bao giờ trên 0 dB**, không đổi Q.
 > - **Giữ (hold):** **0 dB lúc áp dụng.** Notch chỉ không bắt đầu nhả trong 30–600 s (đồng hồ yên lặng đứng yên; phát hiện,
 >   đào sâu, kẹp trần, chặn nhả khi có nguy cơ hú vẫn chạy như cũ).
-> - **Nhả (release):** trả lại **tối đa độ sâu của notch đó**, **một bậc mỗi 10 s**, bắt đầu một nhịp sau cú bấm, tổng ≥ 30 s
->   từ −24 dB; notch đã ở −6 chờ thêm 10 s rồi mới xoá. Bị **huỷ** nếu nguy cơ hú của slot chạm mức đóng băng (0,55 ×
+> - **Nhả (release):** trả lại **tối đa độ sâu của notch đó**: bậc đầu **10 s sau cú bấm**, rồi **một bậc mỗi 10 s** (từ −12
+>   xoá sau 20 s, từ −24 xoá sau 40 s); luôn đúng 10 s đầu không có gì đổi, kể cả khi cú bấm rơi ngay sau một bậc của thang thường. Bị **huỷ** nếu nguy cơ hú của slot chạm mức đóng băng (0,55 ×
 >   `kConfirmScore` = 0,385, cả hai vế là tích 0..1) hoặc bin vang lại; bị từ chối nếu slot đang có nguy cơ hú, chưa có điểm,
 >   notch đang `hold`, đã có một lần nhả AI đang chạy trên slot, lần nhả trước cách chưa tới 120 s, hoặc là lần nhả thứ 3 của
 >   cùng một lượt gọi. Lần xoá cuối mang lý do `supervisor_release` và **không** ghi trí nhớ phòng.
 >
 > Chưa nghe thử trên PA thật; chưa có lượt gọi nhà cung cấp thật nào. Hoàn tác (đào sâu → về độ sâu cũ, hold → bỏ, nhả đang
-> chạy → huỷ và về độ sâu lúc bấm) chỉ giảm độ sâu hoặc bỏ cờ. **Nhả đã xong không hoàn tác được.**
+> chạy → huỷ và đào lại **một bậc** mỗi lần bấm) chỉ giảm độ sâu hoặc bỏ cờ; hoàn tác đào sâu chỉ trả về một bậc **dưới 0 dB**.
+> **Nhả đã xong không hoàn tác được.** Không đào sâu / giữ trên notch đang nhả, không giữ lần hai; muốn hoàn tác mục cũ khi
+> đã có mục mới hơn trên cùng notch thì hoàn tác mục mới trước (nút mờ; `HOÀN TÁC HẾT AI` vẫn chạy). Không hoàn tác được khi
+> lane M đang đo hoặc engine ở SOUNDCHECK (BYPASS thì được); bắt đầu đo huỷ lần nhả AI đang chạy.
 
 ## Phần 2 — bảng COPILOT
 

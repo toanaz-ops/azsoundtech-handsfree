@@ -328,7 +328,8 @@ khi bạn bấm**, và theo từng loại:
 - **Đào sâu:** sâu thêm đúng một bậc của thang −6 / −12 / −18 / −24 dB (**tối đa 6 dB**), ở một notch detector đã
   đặt, dốc 10 ms, không bao giờ vượt trần hiện có.
 - **Giữ:** **0 dB lúc bấm.** Notch chỉ không bị nhả trong 30–600 s.
-- **Nhả:** trả lại độ sâu **một bậc mỗi 10 s**; từ chối khi slot đang có nguy cơ hú; huỷ nếu nguy cơ hú nổi lên.
+- **Nhả:** trả lại độ sâu: **10 s đầu sau cú bấm không đổi gì**, rồi **một bậc mỗi 10 s**; từ chối khi slot đang có nguy cơ hú;
+  huỷ nếu nguy cơ hú nổi lên. Không đào sâu / giữ trên notch đang nhả; hoàn tác chỉ trả một bậc mỗi lần.
 
 **Hoàn tác.** Bảng `COPILOT` có hai mục chung một vùng danh sách, chuyển bằng công tắc ở hàng tiêu đề: `ĐỀ XUẤT`
 và `ĐÃ ÁP DỤNG` (mới nhất ở trên, cuộn được). Mỗi dòng đã áp dụng cho biết nó đã làm gì (ví dụ `Đào sâu notch

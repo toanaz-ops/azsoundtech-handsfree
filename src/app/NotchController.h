@@ -269,7 +269,11 @@ public:
         HoldActive,          // release on a held notch
         NotReleasing,        // cancelRelease: no supervisor release is running on that notch
         StateChanged,        // an undo: the notch is no longer in the state the AI left it in
-        Rejected             // pushRetuneLocked refused the depth (range / sample rate)
+        Rejected,            // pushRetuneLocked refused the depth (range / sample rate)
+        // Fix round 2 (D18): a deepen or a hold on a notch whose supervisor release is climbing (the ladder
+        // would take the rung back ~10 s later), and a hold on a notch that already has one.
+        NotchReleasing,
+        HoldAlreadyActive
     };
     [[nodiscard]] static const char* aiApplyStatusName (AiApplyStatus status) noexcept;
 
@@ -303,13 +307,16 @@ public:
     // the AI left it in; otherwise StateChanged / NotReleasing and NOTHING moves.
     // undoRetune: depth, revision and (restored) deepestDb. Allowed while the bin
     // rings (D7: a human action, ramped 10 ms, shallower only).
+    // The restore depth must be < 0 dB, deeper than 0 and at most ONE rung shallower than the running
+    // depth (the AI deepened exactly one rung; an undo is never a bigger step back than that).
     AiApplyResult undoRetune (std::uint32_t nid, double expectDepthDb, std::uint32_t expectRevision,
                               double restoreDb, double restoreDeepestDb, Author author);
     AiApplyResult cancelHold (std::uint32_t nid);
-    // cancelRelease: clears the flag. restoreDb finite = retune back to it, clamped
-    // to the live ceiling (never past it) and only if deeper than the running depth;
+    // cancelRelease: clears the flag. restoreDb finite = retune back toward it: AT MOST ONE rung deeper than
+    // the running depth per call (a multi-rung jump back is never one step), clamped to the live ceiling and
+    // only if deeper than where the ladder left the notch; releasedSteps drops by the rung returned.
     // NaN = flag only (the notch stays where the ladder left it).
-    AiApplyResult cancelRelease (std::uint32_t nid, double restoreDb, int restoreReleasedSteps, Author author);
+    AiApplyResult cancelRelease (std::uint32_t nid, double restoreDb, Author author);
     // True when the slot's ring risk is valid and at or above the release-freeze
     // level (both sides 0..1 products). Part 2's D7 chip reads it.
     [[nodiscard]] bool isRingRiskRaised() const;

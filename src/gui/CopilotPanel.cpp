@@ -98,6 +98,11 @@ const char* const kRefReleaseRunning = "\xc4\x90" "ang nh\xe1\xba\xa3 m\xe1\xbb\
 const char* const kRefHoldActive = "Notch \xc4\x91" "ang \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c gi\xe1\xbb\xaf.";
 const char* const kRefReleaseTooSoon = "V\xe1\xbb\xab" "a nh\xe1\xba\xa3 xong, ch\xe1\xbb\x9d 2 ph\xc3\xbat.";
 const char* const kRefTooManyReleases = "L\xc6\xb0\xe1\xbb\xa3t n\xc3\xa0y \xc4\x91\xc3\xa3 nh\xe1\xba\xa3 \xc4\x91\xe1\xbb\xa7 2 notch.";
+const char* const kRefNotchReleasing = "Notch " "\xc4\x91" "ang " "\xc4\x91\xc6\xb0\xe1\xbb\xa3" "c nh\xe1\xba\xa3, ho\xc3\xa0n t\xc3\xa1" "c l\xe1\xbb\x87nh nh\xe1\xba\xa3 tr\xc6\xb0\xe1\xbb\x9b" "c.";
+const char* const kRefHoldAlreadyActive = "Notch \xc4\x91\xc3\xa3 c\xc3\xb3 l\xe1\xbb\x87nh gi\xe1\xbb\xaf AI, ho\xc3\xa0n t\xc3\xa1" "c l\xe1\xbb\x87nh gi\xe1\xbb\xaf tr\xc6\xb0\xe1\xbb\x9b" "c.";
+const char* const kNoticeUndoNewerFirst = "Ho\xc3\xa0n t\xc3\xa1" "c l\xe1\xbb\x87nh m\xe1\xbb\x9bi h\xc6\xa1n tr\xc6\xb0\xe1\xbb\x9b" "c.";
+const char* const kNoticeUndoMeasuring = "\xc4\x90" "ang \xc4\x91o soundcheck, ch\xc6\xb0" "a ho\xc3\xa0n t\xc3\xa1" "c \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c.";
+const char* const kNoticeUndoSoundcheck = "\xc4\x90" "ang \xe1\xbb\x9f ch\xe1\xba\xbf \xc4\x91\xe1\xbb\x99 SOUNDCHECK, ch\xc6\xb0" "a ho\xc3\xa0n t\xc3\xa1" "c \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c.";
 const char* const kStNotReleasing = "Kh\xc3\xb4ng c\xc3\xb3 l\xc6\xb0\xe1\xbb\xa3t nh\xe1\xba\xa3 n\xc3\xa0o \xc4\x91" "ang ch\xe1\xba\xa1y.";
 const char* const kStStateChanged = "Notch \xc4\x91\xc3\xa3 kh\xc3\xa1" "c l\xc3\xba" "c AI \xc4\x91\xe1\xba\xb7t: kh\xc3\xb4ng ho\xc3\xa0n t\xc3\xa1" "c \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c.";
 const char* const kStRejected = "B\xe1\xbb\x99 l\xe1\xbb\x8d" "c t\xe1\xbb\xab ch\xe1\xbb\x91i \xc4\x91\xe1\xbb\x99 s\xc3\xa2u n\xc3\xa0y.";
@@ -555,6 +560,7 @@ public:
         std::vector<SentencePart> parts;
         juce::TextLayout layout;
         std::unique_ptr<juce::TextButton> undo;   // only while the entry is Applied
+        bool blockedByNewer = false;              // a newer applied deepen of the same notch must be undone first
         int height = 0;
     };
 
@@ -619,6 +625,8 @@ public:
             {
                 r.undo = std::make_unique<juce::TextButton>();
                 r.undo->setButtonText (utf8 (kUndo));
+                r.blockedByNewer = AiApplyLedger::blockedByNewer (entries, *e);
+                r.undo->setEnabled (! r.blockedByNewer);
                 const auto id = e->id;
                 r.undo->onClick = [this, id] { if (onUndo != nullptr) onUndo (id); };
                 r.undo->getProperties().set (juce::Identifier ("azStyle"), "ghost");
@@ -853,6 +861,17 @@ juce::String CopilotPanel::undoneManyNoticeText (const int count) { return juce:
 juce::String CopilotPanel::nothingToUndoNoticeText() { return utf8 (kNoticeNothingToUndo); }
 juce::String CopilotPanel::ringingNoticeText()     { return utf8 (kNoticeRinging); }
 juce::String CopilotPanel::undoFailedNoticeText()  { return utf8 (kNoticeUndoFailed); }
+juce::String CopilotPanel::undoBlockedNoticeText (const AiApplyLedger::Block block)
+{
+    switch (block)
+    {
+        case AiApplyLedger::Block::NewerFirst:       return utf8 (kNoticeUndoNewerFirst);
+        case AiApplyLedger::Block::Measuring:        return utf8 (kNoticeUndoMeasuring);
+        case AiApplyLedger::Block::EngineSoundcheck: return utf8 (kNoticeUndoSoundcheck);
+        case AiApplyLedger::Block::None:             break;
+    }
+    return utf8 (kNoticeUndoFailed);
+}
 juce::String CopilotPanel::notAppliedNoticeText()  { return utf8 (kNoticeNotApplied); }
 
 juce::String CopilotPanel::refusalText (const AiRefusal refusal)
@@ -877,6 +896,8 @@ juce::String CopilotPanel::refusalText (const AiRefusal refusal)
         case AiRefusal::HoldActive:             return utf8 (kRefHoldActive);
         case AiRefusal::ReleaseTooSoon:         return utf8 (kRefReleaseTooSoon);
         case AiRefusal::TooManyReleasesInTurn:  return utf8 (kRefTooManyReleases);
+        case AiRefusal::NotchReleasing:         return utf8 (kRefNotchReleasing);
+        case AiRefusal::HoldAlreadyActive:      return utf8 (kRefHoldAlreadyActive);
     }
     return utf8 (kNoticeNotApplied);
 }
@@ -900,6 +921,8 @@ juce::String CopilotPanel::controllerStatusText (const NotchController::AiApplyS
         case S::NotReleasing:      return utf8 (kStNotReleasing);
         case S::StateChanged:      return utf8 (kStStateChanged);
         case S::Rejected:          return utf8 (kStRejected);
+        case S::NotchReleasing:    return refusalText (AiRefusal::NotchReleasing);
+        case S::HoldAlreadyActive: return refusalText (AiRefusal::HoldAlreadyActive);
     }
     return utf8 (kNoticeNotApplied);
 }

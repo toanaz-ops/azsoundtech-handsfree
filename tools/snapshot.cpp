@@ -940,9 +940,9 @@ int main (int argc, char** argv)
         // 1. two REAL applies through the production door, then one REAL undo.
         app.aiSupervisor().setAiProposalsForTest ({ makeProposal (1, 0, 6, 3150.0,  -9.0, Tool::Deepen, Reason::RecurringAtFrequency, 0),
                                                     makeProposal (2, 0, 7,  780.0, -12.0, Tool::Deepen, Reason::StillRingingAtDepth, 0) });
-        const auto first = app.aiSupervisor().applyShownProposal (1);
+        const auto first = app.aiSupervisor().applyShownProposal (1, AiApplySource::HumanClick);
         settle();
-        const auto second = app.aiSupervisor().applyShownProposal (2);
+        const auto second = app.aiSupervisor().applyShownProposal (2, AiApplySource::HumanClick);
         settle();
         if (! first.applied || ! second.applied)
         {
@@ -962,6 +962,7 @@ int main (int argc, char** argv)
         auto fresh = makeProposal (3, 1, 8, 5200.0, -12.0, Tool::Deepen, Reason::RecurringAtFrequency, 0);
         auto stale = makeProposal (4, 0, 9, 1500.0,  -9.0, Tool::Hold, Reason::ShowInProgress, 120);
         app.aiSupervisor().setAiProposalsForTest ({ fresh, stale });
+        app.aiSupervisor().captureStateForTest();   // no timer runs here: capture the state a tick would have
         auto verdicts = app.aiSupervisor().applyVerdicts();
         if (verdicts.size() != 2 || verdicts[0].refusal || verdicts[1].refusal)
         {

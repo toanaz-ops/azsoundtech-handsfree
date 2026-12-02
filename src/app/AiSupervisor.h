@@ -259,9 +259,12 @@ public:
     // controller's own re-validation under its lock. On success the proposal leaves
     // the book (its fate is the ai_decision "applied" line) and a ledger entry is
     // created.
-    AiApplyLedger::ApplyOutcome applyShownProposal (std::uint32_t proposalId,
-                                                    AiApplySource source = AiApplySource::HumanClick);
+    // No default for `source`: every caller states who is applying (a default HumanClick made a forgotten
+    // argument look like a person's click).
+    AiApplyLedger::ApplyOutcome applyShownProposal (std::uint32_t proposalId, AiApplySource source);
     AiApplyLedger::UndoOutcome undoAiEntry (std::uint32_t entryId);
+    /** Why an undo would be refused right now (lane M measuring, engine in SOUNDCHECK), else None. Fresh read. */
+    [[nodiscard]] AiApplyLedger::Block undoBlock() const;
 
     /** Would APPLY be accepted for this shown proposal right now? nullopt = yes. Read-only: it runs the
         same validator as applyShownProposal against the live state and changes nothing. */
@@ -271,9 +274,11 @@ public:
         std::optional<AiRefusal> refusal;
         bool operator== (const ApplyVerdict& o) const noexcept { return id == o.id && refusal == o.refusal; }
     };
-    /** One verdict per proposal on the book, in book order. The live state is re-read at most every
-        kTickIntervalMs (or at once when the book, the epoch, the mode or the ledger changed); a click
-        re-validates anyway, so a verdict up to 500 ms old can only grey a button late, never apply wrongly. */
+    /** One verdict per proposal on the book, in book order. Genuinely read-only: it validates against the
+        state the last tick() (or the last call's result) captured and never reads the app, so calling it any
+        number of times between ticks cannot move the next tick's decisions or log lines. A click
+        re-validates against the live state anyway, so a verdict up to 500 ms old can only grey a button
+        late, never apply wrongly. With no captured state yet every verdict is a refusal. */
     [[nodiscard]] std::vector<ApplyVerdict> applyVerdicts() const;
     /** "HOAN TAC HET AI": every applied entry, newest first. Returns how many were undone. */
     int undoAllAi();
@@ -304,6 +309,8 @@ public:
 
     // --- test seams -----------------------------------------------------------
     void setAiProposalsForTest (std::vector<ShownProposal> proposals);
+    /** Captures the state exactly as a tick() would (the snapshot tool has no running timer): applyVerdicts() judges from it. */
+    void captureStateForTest() { lastState_ = env_.readState(); haveLastState_ = true; ++stateSeq_; }
     /** The first call waits kMinGapMs from app start (a restart must not reset the gap); a test that is not about that skips it. */
     void skipStartupGapForTest() { appStartMs_ = env_.nowMs() - kMinGapMs; }
 
@@ -341,9 +348,9 @@ private:
     int callsThisSession_ = 0;
     std::uint32_t generation_ = 0;
     std::uint32_t epoch_ = 0;                    // lane L3b: see epoch()
-    mutable std::vector<ApplyVerdict> verdictsCache_;         // lane L3b: see applyVerdicts()
-    mutable std::vector<std::uint32_t> verdictsKey_;
-    mutable std::int64_t verdictsAtMs_ = -1;
+    AiStateSnapshot lastState_;                  // lane L3b: what the last tick()/onResult() read; applyVerdicts() uses only this
+    bool haveLastState_ = false;
+    std::uint32_t stateSeq_ = 0;
     AiApplyLedger ledger_;
     std::uint32_t nextProposalId_ = 1;
     bool shutDown_ = false;

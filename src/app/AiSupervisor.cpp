@@ -557,6 +557,9 @@ void AiSupervisor::tick()
     }
 
     const auto state = env_.readState();
+    lastState_ = state;
+    haveLastState_ = true;
+    ++stateSeq_;
     configured_ = state.configured;
     if (state.binHz > 0.0)
         binHzHint_ = state.binHz;
@@ -757,6 +760,9 @@ void AiSupervisor::onResult (std::uint32_t generation, const CopilotRunResult& r
 
     // Validate against the notches as they are NOW, not as the state file had them.
     const auto state = env_.readState();
+    lastState_ = state;
+    haveLastState_ = true;
+    ++stateSeq_;
     std::map<std::uint32_t, NotchWhere> where;
     const auto live = buildLiveNotches (state, binHzHint_, &where);
 
@@ -859,34 +865,23 @@ std::vector<AiSupervisor::ApplyVerdict> AiSupervisor::applyVerdicts() const
 {
     if (proposals_.empty())
         return {};
-    const auto nowMs = now();
-
-    // What a verdict depends on besides the live state: the book, the epoch, the mode and the ledger.
-    std::vector<std::uint32_t> key { epoch_, (std::uint32_t) effectiveLlmMode(), (std::uint32_t) ledger_.entries().size(),
-                                     (std::uint32_t) shutDown_ };
-    for (const auto& p : proposals_)
-    {
-        key.push_back (p.id);
-        key.push_back (p.epoch);
-    }
-    if (verdictsAtMs_ >= 0 && nowMs - verdictsAtMs_ < kTickIntervalMs && key == verdictsKey_)
-        return verdictsCache_;
-
     std::vector<ApplyVerdict> out;
     out.reserve (proposals_.size());
-    const auto state = env_.readState();
-    const auto live = buildLiveNotches (state, binHzHint_, nullptr);
+    if (! haveLastState_ || shutDown_)
+    {
+        for (const auto& sp : proposals_)
+            out.push_back ({ sp.id, AiRefusal::UnknownNid });   // nothing captured yet: refuse, never guess
+        return out;
+    }
+    // Read-only by construction: the state is the one the last tick captured, not a fresh readState().
+    const auto live = buildLiveNotches (lastState_, binHzHint_, nullptr);
     for (const auto& sp : proposals_)
     {
         ApplyVerdict v;
         v.id = sp.id;
-        v.refusal = shutDown_ ? std::optional<AiRefusal> (AiRefusal::UnknownNid)
-                              : validateApply (sp.proposal, sp.epoch, live, policyFor (state, sp), AiApplySource::HumanClick);
+        v.refusal = validateApply (sp.proposal, sp.epoch, live, policyFor (lastState_, sp), AiApplySource::HumanClick);
         out.push_back (v);
     }
-    verdictsCache_ = out;
-    verdictsKey_ = std::move (key);
-    verdictsAtMs_ = nowMs;
     return out;
 }
 
@@ -928,15 +923,37 @@ AiApplyLedger::ApplyOutcome AiSupervisor::applyShownProposal (std::uint32_t prop
     return out;
 }
 
+AiApplyLedger::Block AiSupervisor::undoBlock() const
+{
+    // The state NOW (an undo is a click): while lane M measures or the engine is in SOUNDCHECK the
+    // notches are part of a measurement run and must not move under it. BYPASS does not block (D18).
+    const auto state = env_.readState();
+    if (state.measuring)
+        return AiApplyLedger::Block::Measuring;
+    if (state.engineMode == AiEngineMode::Soundcheck)
+        return AiApplyLedger::Block::EngineSoundcheck;
+    return AiApplyLedger::Block::None;
+}
+
 AiApplyLedger::UndoOutcome AiSupervisor::undoAiEntry (std::uint32_t entryId)
 {
-    const auto out = ledger_.undo (entryId);
+    const auto block = undoBlock();
+    const auto out = block != AiApplyLedger::Block::None ? ledger_.refuseUndo (entryId, block) : ledger_.undo (entryId);
     changed();
     return out;
 }
 
 int AiSupervisor::undoAllAi()
 {
+    const auto block = undoBlock();
+    if (block != AiApplyLedger::Block::None)
+    {
+        for (const auto& e : ledger_.entries())
+            if (e.state == AiEntryState::Applied)
+                ledger_.refuseUndo (e.id, block);
+        changed();
+        return 0;
+    }
     const int n = ledger_.undoAll();
     changed();
     return n;

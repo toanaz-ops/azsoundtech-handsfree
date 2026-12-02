@@ -139,13 +139,21 @@ enum class AiRefusal : std::uint8_t
     ReleaseRunning,      // a supervisor release is already running on that slot (or notch, for a hold)
     HoldActive,          // release on a notch with an AI hold
     ReleaseTooSoon,      // the previous release was applied < 120 s ago (app-wide)
-    TooManyReleasesInTurn // the third release from one call
+    TooManyReleasesInTurn, // the third release from one call
+    // Fix round 2 (D18): the notch's own supervisor release is climbing (a deepen or a hold now would be
+    // undone by the ladder), or it already has an AI hold (a second would replace the first).
+    NotchReleasing,
+    HoldAlreadyActive
 };
 [[nodiscard]] const char* aiRefusalName (AiRefusal refusal) noexcept;
 
 // What became of a proposal that was shown (ai_decision log line).
 // Lane L3b appends Applied / Undone: a human click applied the proposal / took it back.
-enum class AiDecision : std::uint8_t { Dismissed, Expired, Refused, Stale, Applied, Undone };
+// Fix round 2 (D18) appends Superseded (a ledger entry stopped being undoable: the notch moved on, the release
+// finished or was cancelled by a ringing bin, a hold ran out), Invalidated (a world-changing event cancelled a
+// running supervisor release) and UndoRefused (an undo that did not happen).
+enum class AiDecision : std::uint8_t { Dismissed, Expired, Refused, Stale, Applied, Undone,
+                                       Superseded, Invalidated, UndoRefused };
 [[nodiscard]] const char* aiDecisionName (AiDecision decision) noexcept;
 
 // nullopt = may be shown. In L3a "accepted" only means "worth displaying".

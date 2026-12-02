@@ -1038,7 +1038,7 @@ TEST (AiApplyText, EveryRefusalEnumeratorHasAFixedVietnameseSentence)
         EXPECT_FALSE (text.containsChar ((juce::juce_wchar) 0xfffd));
         EXPECT_TRUE (seen.insert (text).second) << "two refusals share a sentence: " << aiRefusalName (r);
     }
-    EXPECT_EQ (refusals, 18) << "AiRefusal grew: give the new value a sentence";
+    EXPECT_EQ (refusals, 20) << "AiRefusal grew: give the new value a sentence";
 }
 
 TEST (AiApplyText, EveryControllerStatusAndEntryStateHasAFixedSentence)
@@ -1060,7 +1060,7 @@ TEST (AiApplyText, EveryControllerStatusAndEntryStateHasAFixedSentence)
         EXPECT_FALSE (text.containsChar ((juce::juce_wchar) 0x00c3));
         EXPECT_FALSE (text.containsChar ((juce::juce_wchar) 0xfffd));
     }
-    EXPECT_EQ (statuses, 14) << "NotchController::AiApplyStatus grew: give the new value a sentence";
+    EXPECT_EQ (statuses, 16) << "NotchController::AiApplyStatus grew: give the new value a sentence";
 
     int states = 0;
     std::set<juce::String> labels;
@@ -1231,6 +1231,49 @@ TEST (AiApplyPanel, ButtonsActOnIdsAndSurviveReordering)
     EXPECT_EQ (panel.getLedgerRowCountForTest(), 0);
     EXPECT_TRUE (panel.getLedgerBoundsForTest().isEmpty());
     EXPECT_FALSE (panel.getUndoAllButtonForTest().isVisible());
+}
+
+TEST (AiApplyPanel, AnEntryBlockedByANewerOneOnTheSameNotchHasADisabledUndo)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    gui::CopilotPanel panel;
+    layout (panel, 620, 520);
+    auto older = ledgerEntry (1, AiEntryState::Applied, -6.0, -12.0);
+    auto newer = ledgerEntry (2, AiEntryState::Applied, -12.0, -18.0);
+    auto other = ledgerEntry (3, AiEntryState::Applied, -6.0, -12.0);
+    older.localNid = newer.localNid = 7;
+    other.localNid = 8;
+    panel.setLedger ({ older, newer, other });
+    ASSERT_EQ (panel.getLedgerRowCountForTest(), 3);
+    EXPECT_TRUE (panel.getUndoButtonForTest (0)->isEnabled()) << "the newest entry: undoable";
+    EXPECT_TRUE (panel.getUndoButtonForTest (1)->isEnabled()) << "newer entry of notch 7";
+    EXPECT_FALSE (panel.getUndoButtonForTest (2)->isEnabled()) << "the older entry waits for the newer one";
+    EXPECT_TRUE (panel.getUndoAllButtonForTest().isEnabled()) << "undo all still works";
+
+    // The newer one is taken back: the older one is free again.
+    newer.state = AiEntryState::Undone;
+    panel.setLedger ({ older, newer, other });
+    ASSERT_NE (panel.getUndoButtonForTest (2), nullptr);
+    EXPECT_TRUE (panel.getUndoButtonForTest (2)->isEnabled());
+}
+
+TEST (AiApplyText, UndoBlockedNoticesAreFixedDistinctAndClean)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    std::set<juce::String> seen;
+    for (const auto b : { AiApplyLedger::Block::NewerFirst, AiApplyLedger::Block::Measuring,
+                          AiApplyLedger::Block::EngineSoundcheck })
+    {
+        const auto text = gui::CopilotPanel::undoBlockedNoticeText (b);
+        EXPECT_TRUE (text.isNotEmpty());
+        EXPECT_FALSE (text.containsChar ((juce::juce_wchar) 0x00c3));
+        EXPECT_FALSE (text.containsChar ((juce::juce_wchar) 0xfffd));
+        EXPECT_NE (text, gui::CopilotPanel::undoFailedNoticeText());
+        EXPECT_TRUE (seen.insert (text).second);
+    }
+    EXPECT_EQ (gui::CopilotPanel::refusalText (AiRefusal::NotchReleasing),
+               juce::String::fromUTF8 ("Notch " "\xc4\x91" "ang " "\xc4\x91\xc6\xb0\xe1\xbb\xa3" "c nh\xe1\xba\xa3, ho\xc3\xa0n t\xc3\xa1" "c l\xe1\xbb\x87nh nh\xe1\xba\xa3 tr\xc6\xb0\xe1\xbb\x9b" "c."));
+    EXPECT_NE (gui::CopilotPanel::refusalText (AiRefusal::HoldAlreadyActive), gui::CopilotPanel::refusalText (AiRefusal::HoldActive));
 }
 
 TEST (AiApplyPanel, TheNoticeReplacesTheStatusLineAndClears)
@@ -1472,6 +1515,39 @@ TEST (AiApplyConsole, UndoAllTakesEverythingBackAndAnEntryTheNotchMovedOnFromIsM
     // Nothing left: pressing it again says so and changes nothing.
     panel.getUndoAllButtonForTest().onClick();
     EXPECT_EQ (panel.getNoticeTextForTest(), gui::CopilotPanel::nothingToUndoNoticeText());
+}
+
+TEST (AiApplyConsole, AnUndoIsRefusedWhileLaneMMeasuresAndStartingLaneMInvalidatesTheSupervisor)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    ApplyConsole c;
+    ASSERT_TRUE (c.deliver (true));
+    auto& panel = c.panel();
+    panel.getApplyButtonForTest (0)->onClick();   // deepen A
+    c.settleViews();
+    ASSERT_EQ (c.app.aiSupervisor().aiLedger().size(), 1u);
+    ASSERT_DOUBLE_EQ (c.depthA(), -12.0);
+
+    const auto epochBefore = c.app.aiSupervisor().epoch();
+    c.app.setSoundcheckLockForTest (MainComponent::SoundcheckLock::Measuring);
+    EXPECT_GT (c.app.aiSupervisor().epoch(), epochBefore) << "lane M start must invalidate the supervisor";
+    c.settleViews();
+
+    ASSERT_NE (panel.getUndoButtonForTest (0), nullptr);
+    panel.getUndoButtonForTest (0)->onClick();
+    EXPECT_EQ (panel.getNoticeTextForTest(), gui::CopilotPanel::undoBlockedNoticeText (AiApplyLedger::Block::Measuring));
+    EXPECT_DOUBLE_EQ (c.depthA(), -12.0);
+    EXPECT_EQ (c.app.aiSupervisor().aiLedger()[0].state, AiEntryState::Applied);
+
+    panel.getUndoAllButtonForTest().onClick();
+    EXPECT_EQ (panel.getNoticeTextForTest(), gui::CopilotPanel::undoBlockedNoticeText (AiApplyLedger::Block::Measuring));
+    EXPECT_DOUBLE_EQ (c.depthA(), -12.0);
+
+    // The run ends: the same click works.
+    c.app.setSoundcheckLockForTest (MainComponent::SoundcheckLock::None);
+    c.settleViews();
+    panel.getUndoButtonForTest (0)->onClick();
+    EXPECT_DOUBLE_EQ (c.depthA(), -6.0);
 }
 
 // ---- layout: nothing overlaps, nothing is cut -------------------------------

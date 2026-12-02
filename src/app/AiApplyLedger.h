@@ -80,11 +80,16 @@ public:
         std::uint32_t entryId = 0;                                     // when applied
     };
 
+    // Why an undo did not even try (the entry stays Applied): a newer applied deepen of the same notch has to be
+    // taken back first; lane M is measuring / the engine is in SOUNDCHECK (changing notches would corrupt the run).
+    enum class Block : std::uint8_t { None, NewerFirst, Measuring, EngineSoundcheck };
+
     struct UndoOutcome
     {
         bool undone = false;
         AiEntryState state = AiEntryState::Applied;   // the entry's state after the call
         bool ringing = false;                         // D7: the slot's ring risk was raised at the undo (part 2 shows a chip)
+        Block blocked = Block::None;
     };
 
     explicit AiApplyLedger (Environment env);
@@ -95,6 +100,8 @@ public:
                         const AiPolicyState& policy, AiApplySource source);
 
     UndoOutcome undo (std::uint32_t entryId);
+    /** Logs an `undo_refused` and returns the outcome of an undo that was not attempted because of `why`. */
+    UndoOutcome refuseUndo (std::uint32_t entryId, Block why);
     /** Every Applied entry, newest first. Returns how many were undone. */
     int undoAll();
 
@@ -108,6 +115,9 @@ public:
     void onInvalidate();
 
     [[nodiscard]] const std::vector<AiLedgerEntry>& entries() const noexcept { return entries_; }
+    /** True when a NEWER still-applied deepen of the same notch exists: `entry` cannot be undone before it
+        (taking the older one back first would orphan the newer one). */
+    [[nodiscard]] static bool blockedByNewer (const std::vector<AiLedgerEntry>& entries, const AiLedgerEntry& entry);
     [[nodiscard]] std::optional<std::int64_t> lastReleaseAppliedMs() const noexcept { return lastReleaseMs_; }
     /** Releases applied from the call with this generation (the policy's "per turn" count). */
     [[nodiscard]] int releasesAppliedForGeneration (std::uint32_t generation) const;
@@ -119,6 +129,7 @@ private:
     void log (const juce::var& v) const { if (env_.logSink) env_.logSink (v); }
     void logRefusal (const AiProposal& p, std::uint32_t generation, AiApplySource source,
                      const char* refusal) const;
+    void logEntry (const AiLedgerEntry& e, AiDecision decision, const char* reason, const char* state = nullptr) const;
     void trim();
     AiLedgerEntry* find (std::uint32_t id);
     UndoOutcome finishUndo (AiLedgerEntry& e, NotchController::AiApplyStatus status, bool ringing);

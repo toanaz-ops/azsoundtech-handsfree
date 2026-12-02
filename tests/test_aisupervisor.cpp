@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include <regex>
+
 #include "app/AiSupervisor.h"
 #include "app/MainComponent.h"
 #include "app/NotchController.h"
@@ -1634,20 +1636,72 @@ TEST (AiMode, TheSupervisorNeverTouchesNotchControllerApi)
             EXPECT_FALSE (text.contains (banned)) << rel << " mentions " << banned;
     }
 
-    // Lane L3b: the apply door. Exactly one place outside the controller calls the AI entry points.
-    juce::Array<juce::File> sources;
-    srcRoot.findChildFiles (sources, juce::File::findFiles, true, "*.cpp");
-    int namingFiles = 0;
-    for (const auto& f : sources)
+    // Lane L3b (fix round 2, D18): the apply door. Exactly one translation unit outside NotchController
+    // may CALL any of the six AI entry points, and only AiApplyLedger.cpp may CALL the controller lookup
+    // (the supervisor and MainComponent only pass / build it, never invoke it). Headers count too (an
+    // inline body is a call site), tools/ counts (the snapshot renderer is not a back door), and
+    // comments do not.
+    const auto repoRoot = srcRoot.getParentDirectory();
+    juce::Array<juce::File> all;
+    srcRoot.findChildFiles (all, juce::File::findFiles, true, "*.cpp;*.h");
+    repoRoot.getChildFile ("tools").findChildFiles (all, juce::File::findFiles, true, "*.cpp;*.h");
+    ASSERT_GT (all.size(), 20) << "the scan found no sources";
+
+    const auto stripComments = [] (std::string t)
     {
-        if (f.getFileName() == "NotchController.cpp")
-            continue;
-        const auto text = f.loadFileAsString();
-        if (text.contains ("retuneNotch (") || text.contains ("holdNotch (") || text.contains ("requestRelease ("))
+        std::string out;
+        for (std::size_t i = 0; i < t.size();)
         {
-            ++namingFiles;
-            EXPECT_EQ (f.getFileName(), juce::String ("AiApplyLedger.cpp")) << "another file calls the AI apply entry points";
+            if (t.compare (i, 2, "//") == 0)
+            {
+                while (i < t.size() && t[i] != '\n')
+                    ++i;
+            }
+            else if (t.compare (i, 2, "/*") == 0)
+            {
+                const auto e = t.find ("*/", i + 2);
+                i = e == std::string::npos ? t.size() : e + 2;
+            }
+            else
+                out += t[i++];
         }
-    }
-    EXPECT_EQ (namingFiles, 1);
+        return out;
+    };
+    const std::regex entryCall (R"(\b(retuneNotch|holdNotch|requestRelease|undoRetune|cancelHold|cancelRelease)\s*\()");
+    const std::regex lookupCall (R"(\bcontrollerFor\s*\()");
+
+    const auto offenders = [&] (const juce::String& entryAllowedOnly, const juce::String& lookupAllowedOnly,
+                                const std::string& injected = {}, const juce::String& injectedInto = {})
+    {
+        std::vector<std::string> bad;
+        for (const auto& f : all)
+        {
+            const auto name = f.getFileName();
+            auto raw = f.loadFileAsString().toStdString();
+            if (name == injectedInto)
+                raw += injected;
+            const auto text = stripComments (raw);
+            if (name != "NotchController.cpp" && name != "NotchController.h" && name != entryAllowedOnly
+                && std::regex_search (text, entryCall))
+                bad.push_back (("entry point called in " + f.getRelativePathFrom (repoRoot)).toStdString());
+            if (name != lookupAllowedOnly && std::regex_search (text, lookupCall))
+                bad.push_back (("controller lookup invoked in " + f.getRelativePathFrom (repoRoot)).toStdString());
+        }
+        return bad;
+    };
+
+    const auto bad = offenders ("AiApplyLedger.cpp", "AiApplyLedger.cpp");
+    EXPECT_TRUE (bad.empty()) << "a second door to the notches: " << (bad.empty() ? std::string() : bad.front());
+
+    // Teeth: the scan itself must fail when a forbidden call is added anywhere it claims to cover.
+    EXPECT_FALSE (offenders ("AiApplyLedger.cpp", "AiApplyLedger.cpp", "\nvoid x() { c->cancelRelease (1, 0.0, a); }", "AiSupervisor.cpp").empty());
+    EXPECT_FALSE (offenders ("AiApplyLedger.cpp", "AiApplyLedger.cpp", "\ninline void x() { c.undoRetune (1); }", "AiSupervisor.h").empty());
+    EXPECT_FALSE (offenders ("AiApplyLedger.cpp", "AiApplyLedger.cpp", "\nvoid x() { env_.controllerFor (0)->holdNotch (1,2,3,a); }", "MainComponent.cpp").empty());
+    EXPECT_FALSE (offenders ("AiApplyLedger.cpp", "AiApplyLedger.cpp", "\nvoid x() { c.cancelHold (1); }", "snapshot.cpp").empty());
+    EXPECT_TRUE (offenders ("AiApplyLedger.cpp", "AiApplyLedger.cpp", "\n// c.cancelHold (1);  /* c.retuneNotch (1) */", "AiSupervisor.cpp").empty())
+        << "a comment is not a call";
+    // And the one allowed file really is the one that calls all six (else the allow-list is hiding a rename).
+    const auto ledgerText = stripComments (srcRoot.getChildFile ("app/AiApplyLedger.cpp").loadFileAsString().toStdString());
+    for (const char* name : { "retuneNotch", "holdNotch", "requestRelease", "undoRetune", "cancelHold", "cancelRelease" })
+        EXPECT_NE (ledgerText.find (std::string (name) + " ("), std::string::npos) << name;
 }

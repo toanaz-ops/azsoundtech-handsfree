@@ -500,7 +500,9 @@ MainComponent::MainComponent()
             return;
 
         const auto outcome = aiSupervisor_->undoAiEntry (id);
-        if (! outcome.undone)
+        if (outcome.blocked != AiApplyLedger::Block::None)
+            copilotPanel_.setNotice (gui::CopilotPanel::undoBlockedNoticeText (outcome.blocked), true);
+        else if (! outcome.undone)
             copilotPanel_.setNotice (gui::CopilotPanel::undoFailedNoticeText(), true);
         else if (outcome.ringing)   // D7: allowed, but the operator is told the bin was ringing
             copilotPanel_.setNotice (gui::CopilotPanel::ringingNoticeText(), true);
@@ -509,7 +511,13 @@ MainComponent::MainComponent()
     };
     copilotPanel_.onUndoAll = [this]
     {
+        const auto blocked = aiSupervisor_->undoBlock();
         const int n = aiSupervisor_->undoAllAi();
+        if (blocked != AiApplyLedger::Block::None)
+        {
+            copilotPanel_.setNotice (gui::CopilotPanel::undoBlockedNoticeText (blocked), true);
+            return;
+        }
         copilotPanel_.setNotice (n > 0 ? gui::CopilotPanel::undoneManyNoticeText (n)
                                        : gui::CopilotPanel::nothingToUndoNoticeText(), false);
     };
@@ -3000,6 +3008,10 @@ void MainComponent::armSoundcheck (const std::vector<SoundcheckController::Targe
 
 void MainComponent::setSoundcheckLock (const SoundcheckLock lock)
 {
+    // Lane L3b (D18): a measuring run starts -> a running AI release must not keep climbing under it, and
+    // an answer in flight / a proposal on the book described a chain the run is about to move.
+    if (lock == SoundcheckLock::Measuring && soundcheckLock_ != SoundcheckLock::Measuring)
+        aiSupervisor_->invalidate();
     soundcheckLock_ = lock;
     refreshNetworkActs();   // lane C2: lane M measuring disarms the network
 

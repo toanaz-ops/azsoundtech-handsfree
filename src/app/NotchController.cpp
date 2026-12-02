@@ -803,6 +803,8 @@ const char* NotchController::aiApplyStatusName (AiApplyStatus s) noexcept
         case AiApplyStatus::NotReleasing:      return "not_releasing";
         case AiApplyStatus::StateChanged:      return "state_changed";
         case AiApplyStatus::Rejected:          return "rejected";
+        case AiApplyStatus::NotchReleasing:    return "notch_releasing";
+        case AiApplyStatus::HoldAlreadyActive: return "hold_already_active";
     }
     return "rejected";
 }
@@ -896,6 +898,11 @@ NotchController::AiApplyResult NotchController::retuneNotch (std::uint32_t nid, 
     auto* n = findAiTargetLocked (nid, expectHz, r);
     if (n == nullptr)
         return r;
+    if (n->supervisorRelease)
+    {
+        r.status = AiApplyStatus::NotchReleasing;   // the ladder would take the rung back ~10 s later
+        return r;
+    }
 
     const double depth   = n->depthDB;
     const double ceiling = ceilingDbFor (*n);
@@ -959,7 +966,13 @@ NotchController::AiApplyResult NotchController::holdNotch (std::uint32_t nid, do
         return r;
     if (n->supervisorRelease)
     {
-        r.status = AiApplyStatus::ReleaseRunning;   // a hold and a release would contradict each other
+        r.status = AiApplyStatus::NotchReleasing;   // a hold and a release would contradict each other
+        return r;
+    }
+    if (n->aiHoldUntilLiveMs > liveMs_)
+    {
+        // A second hold would silently replace the first, and an undo of the older entry would then cancel the newer.
+        r.status = AiApplyStatus::HoldAlreadyActive;
         return r;
     }
     // Nothing is sent and no depth moves: 0 dB at apply time. The hold is read by
@@ -1012,14 +1025,13 @@ NotchController::AiApplyResult NotchController::requestRelease (std::uint32_t ni
         return r;
     }
 
-    // Arm the EXISTING ladder: bank the quiet time the next rung needs and raise
-    // the flag. The ladder then climbs one rung per kReleaseStepMs. A notch that
-    // is already on the shallowest rung would clear on the very next tick (the
-    // ladder's else-branch) -- a direct clear in everything but name -- so it
-    // banks one step less and waits kReleaseStepMs first.
+    // Arm the EXISTING ladder, uniformly: NO shallower step for a full kReleaseStepMs after the click
+    // (the quiet clock is SET to one step short of what the next rung needs, never to what it needs, and
+    // never kept at a larger banked value), then one rung per kReleaseStepMs. Banking the full amount
+    // let a click that landed just after an ordinary ladder step produce a second rung ~100 ms later,
+    // and made a notch on the shallowest rung clear on the very next tick.
     const double needed = (n->releasedSteps == 0) ? kReleaseFirstMs : kReleaseStepMs;
-    const bool onShallowestRung = ! (n->depthDB < kDepthLadderDb[0]);
-    n->quietMs = onShallowestRung ? needed - kReleaseStepMs : needed;
+    n->quietMs = needed - kReleaseStepMs;
     n->supervisorRelease = true;
     n->releaseAuthor = author;
     r.fromDb = r.toDb = n->depthDB;
@@ -1050,8 +1062,11 @@ NotchController::AiApplyResult NotchController::undoRetune (std::uint32_t nid, d
         r.status = AiApplyStatus::StateChanged;
         return r;
     }
-    // An undo only ever gives depth BACK: never deeper than where it stands.
-    if (! (restoreDb > n->depthDB + kAiDepthEpsilonDb))
+    // An undo only ever gives depth BACK, by at most one rung, and never all the way to 0 dB:
+    // restoreDb is the depth the notch had BEFORE the AI deepened it (a rung, < 0 dB).
+    if (! (restoreDb > n->depthDB + kAiDepthEpsilonDb)
+        || ! (restoreDb < 0.0)
+        || restoreDb > nextShallowerRungDb (n->depthDB) + kAiDepthEpsilonDb)
     {
         r.status = AiApplyStatus::StateChanged;
         return r;
@@ -1089,8 +1104,7 @@ NotchController::AiApplyResult NotchController::cancelHold (std::uint32_t nid)
     return r;
 }
 
-NotchController::AiApplyResult NotchController::cancelRelease (std::uint32_t nid, double restoreDb,
-                                                               int restoreReleasedSteps, Author author)
+NotchController::AiApplyResult NotchController::cancelRelease (std::uint32_t nid, double restoreDb, Author author)
 {
     AiApplyResult r;
     const std::lock_guard<std::mutex> lock (modelMutex_);
@@ -1107,15 +1121,20 @@ NotchController::AiApplyResult NotchController::cancelRelease (std::uint32_t nid
     n->quietMs = 0.0;
     if (std::isfinite (restoreDb))
     {
-        // Back to the depth it had at the click -- but never past the LIVE
-        // ceiling (the slider may have come up since; same max() as the reclamp
-        // site) and only if that is deeper than where the ladder left it.
-        const double target = std::max (restoreDb, ceilingDbFor (*n));
-        if (target < n->depthDB - kAiDepthEpsilonDb
-            && pushRetuneLocked (r.lane, r.index, target, RetuneReason::Undo, author))
+        // Back toward the depth it had at the click -- but ONE rung at a time (never a multi-rung jump),
+        // never past the LIVE ceiling (the slider may have come up since; same max() as the reclamp site)
+        // and only if that is deeper than where the ladder left it.
+        const double ceiling = ceilingDbFor (*n);
+        if (std::isfinite (ceiling))
         {
-            n->releasedSteps = std::clamp (restoreReleasedSteps, 0, kDepthLadderSize);
-            // deepestDb is untouched by a release, so there is nothing to restore.
+            const double oneRung = nextDeeperRungDb (n->depthDB, ceiling);
+            const double target = std::max (std::max (restoreDb, oneRung), ceiling);
+            if (target < n->depthDB - kAiDepthEpsilonDb
+                && pushRetuneLocked (r.lane, r.index, target, RetuneReason::Undo, author))
+            {
+                // The rung given back is no longer "released". deepestDb is untouched by a release.
+                n->releasedSteps = std::max (0, n->releasedSteps - 1);
+            }
         }
     }
     r.toDb = n->depthDB;

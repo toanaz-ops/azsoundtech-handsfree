@@ -16,8 +16,9 @@
 3. Bấm `ÁP DỤNG` ở một đề xuất **đào sâu**: notch đó sâu thêm **đúng một bậc** (tối đa 6 dB, ví dụ −12 → −18 dB) trong
    khoảng 10 ms, cột `BY` đổi thành `D>A`, một dòng mới hiện ở mục `ĐÃ ÁP DỤNG`.
 4. Bấm `HOÀN TÁC` ở dòng đó: notch về đúng độ sâu cũ, cột `BY` thành `D>H`. `HOÀN TÁC HẾT AI` hoàn tác tất cả.
-5. `Giữ` không đổi âm lượng (chỉ kéo dài thời gian notch sống). `Nhả` trả độ sâu **một bậc mỗi 10 s** — chỉ thử khi slot
-   không có nguy cơ hú, ở âm lượng thấp trước.
+5. `Giữ` không đổi âm lượng (chỉ kéo dài thời gian notch sống). `Nhả` trả độ sâu: **10 s đầu sau cú bấm không có gì đổi**, rồi **một bậc mỗi 10 s** (từ −12 xoá sau 20 s, từ −24 sau 40 s) —
+   chỉ thử khi slot không có nguy cơ hú, ở âm lượng thấp trước. Không đào sâu / giữ trên notch đang nhả; không hoàn tác khi đang đo
+   soundcheck; mục cũ chờ mục mới hơn của cùng notch.
 
 **Hãy báo cho chúng tôi:** (a) có lần nào bấm `ÁP DỤNG` mà notch đổi **khác** đề xuất không; (b) có tiếng "cạch" khi áp dụng
 hoặc hoàn tác không; (c) câu giải thích của nút mờ có sai tình huống không; (d) ở cửa sổ thấp nhất bảng `COPILOT` bị ẩn

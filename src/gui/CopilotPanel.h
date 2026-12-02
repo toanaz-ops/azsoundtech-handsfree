@@ -136,6 +136,7 @@ public:
     static juce::String nothingToUndoNoticeText();
     static juce::String ringingNoticeText();                                    // D7: undone while the bin was ringing
     static juce::String undoFailedNoticeText();
+    static juce::String undoBlockedNoticeText (AiApplyLedger::Block block);   // why an undo did not even try
     static juce::String notAppliedNoticeText();                                 // neither a refusal nor a status was given
     static juce::String undoLabel();
     static juce::String undoAllLabel();

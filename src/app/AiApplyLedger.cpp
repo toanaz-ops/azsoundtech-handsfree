@@ -176,17 +176,13 @@ AiApplyLedger::UndoOutcome AiApplyLedger::finishUndo (AiLedgerEntry& e, Status s
     out.state = e.state;
 
     auto v = aiDecisionEventToVar (e.generation, e.proposal.nid, e.proposal.tool,
-                                   out.undone ? AiDecision::Undone : AiDecision::Refused, std::nullopt, nullptr);
+                                   out.undone ? AiDecision::Undone : AiDecision::UndoRefused, std::nullopt, nullptr);
     if (auto* o = v.getDynamicObject())
     {
         o->setProperty ("source", juce::String ("human_click"));
         o->setProperty ("entry", (juce::int64) e.id);
         if (! out.undone)
-        {
-            // Not a refusal of an apply: an undo that found nothing to undo.
             o->setProperty ("refusal", juce::String (NotchController::aiApplyStatusName (status)));
-            o->setProperty ("undo", true);
-        }
         o->setProperty ("state", juce::String (aiEntryStateName (e.state)));
         if (ringing)
             o->setProperty ("ringing", true);
@@ -204,6 +200,8 @@ AiApplyLedger::UndoOutcome AiApplyLedger::undo (std::uint32_t entryId)
     none.state = e->state;
     if (e->state != AiEntryState::Applied)
         return none;   // already undone, superseded or not undoable: nothing to do, nothing logged
+    if (blockedByNewer (entries_, *e))
+        return refuseUndo (entryId, Block::NewerFirst);
 
     NotchController* controller = env_.controllerFor ? env_.controllerFor (e->slot) : nullptr;
     if (controller == nullptr)
@@ -222,7 +220,7 @@ AiApplyLedger::UndoOutcome AiApplyLedger::undo (std::uint32_t entryId)
             r = controller->cancelHold (e->localNid);
             break;
         case Tool::Release:
-            r = controller->cancelRelease (e->localNid, e->fromDb, e->priorReleasedSteps, kUndoAuthor);
+            r = controller->cancelRelease (e->localNid, e->fromDb, kUndoAuthor);
             break;
         case Tool::NoAction:
             r.status = Status::InvalidArgument;
@@ -242,6 +240,53 @@ AiApplyLedger::UndoOutcome AiApplyLedger::undo (std::uint32_t entryId)
                 earlier.revision = r.revision;
     }
     return finishUndo (*e, r.status, ringing);
+}
+
+bool AiApplyLedger::blockedByNewer (const std::vector<AiLedgerEntry>& entries, const AiLedgerEntry& entry)
+{
+    if (entry.state != AiEntryState::Applied || entry.proposal.tool != Tool::Deepen)
+        return false;
+    for (const auto& later : entries)
+        if (later.id > entry.id && later.state == AiEntryState::Applied && later.proposal.tool == Tool::Deepen
+            && later.slot == entry.slot && later.localNid == entry.localNid)
+            return true;
+    return false;
+}
+
+void AiApplyLedger::logEntry (const AiLedgerEntry& e, AiDecision decision, const char* reason, const char* state) const
+{
+    auto v = aiDecisionEventToVar (e.generation, e.proposal.nid, e.proposal.tool, decision, std::nullopt, nullptr);
+    if (auto* o = v.getDynamicObject())
+    {
+        o->setProperty ("entry", (juce::int64) e.id);
+        if (reason != nullptr)
+            o->setProperty ("reason", juce::String (reason));
+        if (state != nullptr)
+            o->setProperty ("state", juce::String (state));
+    }
+    log (v);
+}
+
+AiApplyLedger::UndoOutcome AiApplyLedger::refuseUndo (std::uint32_t entryId, Block why)
+{
+    UndoOutcome out;
+    out.blocked = why;
+    auto* e = find (entryId);
+    if (e == nullptr)
+        return out;
+    out.state = e->state;
+    const char* name = why == Block::NewerFirst ? "newer_entry_first"
+                     : why == Block::Measuring  ? "measuring" : "engine_soundcheck";
+    auto v = aiDecisionEventToVar (e->generation, e->proposal.nid, e->proposal.tool, AiDecision::UndoRefused,
+                                   std::nullopt, nullptr);
+    if (auto* o = v.getDynamicObject())
+    {
+        o->setProperty ("source", juce::String ("human_click"));
+        o->setProperty ("entry", (juce::int64) e->id);
+        o->setProperty ("refusal", juce::String (name));
+    }
+    log (v);
+    return out;
 }
 
 int AiApplyLedger::undoAll()
@@ -276,6 +321,8 @@ void AiApplyLedger::refresh()
                 continue;
         }
         const auto probe = controller->probeNotchByNid (e.localNid);
+        const auto before = e.state;
+        const char* why = "notch_moved_on";
         switch (e.proposal.tool)
         {
             case Tool::Deepen:
@@ -286,17 +333,28 @@ void AiApplyLedger::refresh()
                 if (! probe.found)
                     e.state = AiEntryState::Superseded;
                 else if (! probe.held)
+                {
                     e.state = AiEntryState::NotUndoable;   // ran out: nothing left to take back
+                    why = "hold_expired";
+                }
                 break;
             case Tool::Release:
                 if (! probe.found)
+                {
                     e.state = AiEntryState::NotUndoable;   // completed (or the notch was wiped): not undoable
+                    why = "release_completed";
+                }
                 else if (! probe.supervisorRelease)
+                {
                     e.state = AiEntryState::Superseded;    // cancelled by a ringing bin
+                    why = "release_cancelled";
+                }
                 break;
             case Tool::NoAction:
                 break;
         }
+        if (e.state != before)
+            logEntry (e, AiDecision::Superseded, why, aiEntryStateName (e.state));
     }
 }
 
@@ -311,8 +369,9 @@ void AiApplyLedger::onInvalidate()
             continue;
         // Flag only (NaN = no restore): the notch stays where the ladder left it and
         // the ordinary ladder takes over from a restarted quiet clock.
-        controller->cancelRelease (e.localNid, std::numeric_limits<double>::quiet_NaN(), 0, kUndoAuthor);
+        controller->cancelRelease (e.localNid, std::numeric_limits<double>::quiet_NaN(), kUndoAuthor);
         e.state = AiEntryState::Superseded;
+        logEntry (e, AiDecision::Invalidated, "invalidate", aiEntryStateName (e.state));
     }
 }
 

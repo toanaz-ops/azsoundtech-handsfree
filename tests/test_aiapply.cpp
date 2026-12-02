@@ -21,7 +21,9 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <memory>
+#include <iostream>
 #include <random>
 #include <set>
 #include <string>
@@ -163,6 +165,7 @@ struct SupRig
     std::int64_t supMs = 10'000'000;
     AiEngineMode engineMode = AiEngineMode::Auto;
     bool measuring = false;
+    int readCalls = 0;
     std::vector<juce::var> logs;
     std::unique_ptr<AiSupervisor> sup;
 
@@ -171,7 +174,7 @@ struct SupRig
         AiSupervisor::Environment env;
         env.nowMs = [this] { return supMs; };
         env.launcher = std::make_unique<FakeLauncher>();
-        env.readState = [this] { return state(); };
+        env.readState = [this] { ++readCalls; return state(); };
         env.logSink = [this] (const juce::var& v) { logs.push_back (v); };
         env.controllerFor = [this] (int slot) -> NotchController* { return slot == 0 ? &rig.controller : nullptr; };
         sup = std::make_unique<AiSupervisor> (std::move (env));
@@ -482,7 +485,7 @@ TEST (AiAction, RefusesAReleaseWhileAnotherRunsOnTheSameSlot)
     // A hold on the notch that is itself releasing contradicts the release.
     auto c = liveNotch (5, 1000.0);
     c.supervisorRelease = true;
-    EXPECT_EQ (check (holdP (5, 1000.0), { c }), AiRefusal::ReleaseRunning);
+    EXPECT_EQ (check (holdP (5, 1000.0), { c }), AiRefusal::NotchReleasing);
 }
 
 TEST (AiAction, RefusesAReleaseOnAHeldNotch)
@@ -515,17 +518,24 @@ TEST (AiAction, RefusesTheThirdReleaseOfOneTurn)
 
 TEST (AiAction, RefusalAndDecisionNamesCoverEveryEnumerator)
 {
-    ASSERT_EQ ((int) AiRefusal::TooManyReleasesInTurn, 17);   // the LAST: extend the loop when adding one
-    ASSERT_EQ ((int) AiDecision::Undone, 5);
+    ASSERT_EQ ((int) AiRefusal::HoldAlreadyActive, 19);   // the LAST: extend the loop when adding one
+    ASSERT_EQ ((int) AiDecision::UndoRefused, 8);          // the LAST
+    ASSERT_EQ ((int) Status::HoldAlreadyActive, 15);       // the LAST
     std::set<std::string> names;
-    for (int i = 0; i <= 17; ++i)
+    for (int i = 0; i <= 19; ++i)
         EXPECT_TRUE (names.insert (aiRefusalName ((AiRefusal) i)).second) << i;
+    EXPECT_TRUE (names.count ("notch_releasing") && names.count ("hold_already_active"));
     std::set<std::string> decisions;
-    for (int i = 0; i <= 5; ++i)
+    for (int i = 0; i <= 8; ++i)
         EXPECT_TRUE (decisions.insert (aiDecisionName ((AiDecision) i)).second) << i;
-    EXPECT_TRUE (decisions.count ("applied") && decisions.count ("undone"));
-    for (int i = 0; i <= (int) Status::Rejected; ++i)
+    EXPECT_TRUE (decisions.count ("applied") && decisions.count ("undone") && decisions.count ("superseded")
+                 && decisions.count ("invalidated") && decisions.count ("undo_refused"));
+    std::set<std::string> statuses;
+    for (int i = 0; i <= (int) Status::HoldAlreadyActive; ++i)
+    {
         EXPECT_STRNE (NotchController::aiApplyStatusName ((Status) i), "");
+        EXPECT_TRUE (statuses.insert (NotchController::aiApplyStatusName ((Status) i)).second) << i;
+    }
 }
 
 // ===========================================================================
@@ -712,7 +722,10 @@ TEST (SupervisorRelease, ClimbsOneRungPerTenSeconds)
     EXPECT_TRUE (r.controller.supervisorReleaseForTest (0, 0));
     EXPECT_DOUBLE_EQ (r.controller.depthDbForTest (0, 0), -24.0) << "the click itself moves nothing";
 
-    r.pump (r.noise.hop());   // the first rung is banked: it goes on the next tick
+    // D18 (uniform pacing): NO shallower step for a full 10 s after the click, then one rung per 10 s.
+    r.pumpQuiet (9000.0);
+    EXPECT_DOUBLE_EQ (r.controller.depthDbForTest (0, 0), -24.0) << "a rung came before the 10 s after the click were over";
+    r.pumpQuiet (1500.0);
     EXPECT_DOUBLE_EQ (r.controller.depthDbForTest (0, 0), -18.0);
 
     r.pumpQuiet (45000.0);
@@ -743,7 +756,7 @@ TEST (SupervisorRelease, ClimbsOneRungPerTenSeconds)
         EXPECT_GE (ages[k] - ages[k - 1], NotchController::kReleaseStepMs);
         EXPECT_LT (ages[k] - ages[k - 1], NotchController::kReleaseStepMs + 2.0 * kBlockMs);
     }
-    EXPECT_GE (clears[0].ageMs - ages[0], 30000.0 - 1.0) << "from -24 the give-back takes at least 30 s";
+    EXPECT_GE (clears[0].ageMs - ages[0], 30000.0 - 1.0) << "first step 10 s after the click, the clear 30 s after that";
 }
 
 TEST (SupervisorRelease, ANotchAlreadyOnTheShallowestRungWaitsBeforeItClears)
@@ -782,7 +795,7 @@ TEST (SupervisorRelease, RingingBinCancelsRelease)
     Rig r;
     const auto nid = r.place (0, 1000.0, -24.0);
     ASSERT_TRUE (r.controller.requestRelease (nid, 1000.0, Author::Llm).ok());
-    r.pump (r.noise.hop());
+    r.pumpQuiet (10500.0);
     ASSERT_DOUBLE_EQ (r.controller.depthDbForTest (0, 0), -18.0);
     ASSERT_TRUE (r.controller.supervisorReleaseForTest (0, 0));
 
@@ -833,7 +846,9 @@ TEST (SupervisorRelease, RefusedBesideAnUnscoredOrRingingSlotOrAHeldNotchOrASeco
 
     ASSERT_TRUE (r.controller.requestRelease (a, 1000.0, Author::Llm).ok());
     EXPECT_EQ (r.controller.requestRelease (a, 1000.0, Author::Llm).status, Status::ReleaseRunning);
-    EXPECT_EQ (r.controller.holdNotch (a, 1000.0, 60, Author::Llm).status, Status::ReleaseRunning);
+    EXPECT_EQ (r.controller.holdNotch (a, 1000.0, 60, Author::Llm).status, Status::NotchReleasing);
+    // A deepen on a notch that is releasing would be taken back by the ladder ~10 s later.
+    EXPECT_EQ (r.controller.retuneNotch (a, 1000.0, -18.0, Author::Llm).status, Status::NotchReleasing);
 }
 
 // ===========================================================================
@@ -849,7 +864,7 @@ TEST (SupervisorApply, AHumanClickAppliesAShownDeepenAndRecordsIt)
     (void) s.rig.drain();
     s.rig.events.clear();
 
-    const auto out = s.sup->applyShownProposal (id);
+    const auto out = s.sup->applyShownProposal (id, AiApplySource::HumanClick);
     ASSERT_TRUE (out.applied) << (out.refusal ? aiRefusalName (*out.refusal) : "controller refused");
     EXPECT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -12.0);
     EXPECT_TRUE (s.sup->proposals().empty()) << "an applied proposal leaves the book";
@@ -885,20 +900,20 @@ TEST (SupervisorApply, RefusalsAreLoggedAndMoveNothing)
 
     // Wrong engine mode.
     s.engineMode = AiEngineMode::Bypass;
-    EXPECT_EQ (s.sup->applyShownProposal (id).refusal, AiRefusal::EngineNotAuto);
+    EXPECT_EQ (s.sup->applyShownProposal (id, AiApplySource::HumanClick).refusal, AiRefusal::EngineNotAuto);
     s.engineMode = AiEngineMode::Soundcheck;
-    EXPECT_EQ (s.sup->applyShownProposal (id).refusal, AiRefusal::EngineNotAuto);
+    EXPECT_EQ (s.sup->applyShownProposal (id, AiApplySource::HumanClick).refusal, AiRefusal::EngineNotAuto);
     s.engineMode = AiEngineMode::Auto;
     s.measuring = true;
-    EXPECT_EQ (s.sup->applyShownProposal (id).refusal, AiRefusal::Measuring);
+    EXPECT_EQ (s.sup->applyShownProposal (id, AiApplySource::HumanClick).refusal, AiRefusal::Measuring);
     s.measuring = false;
 
     // An id that is not on the book.
-    EXPECT_FALSE (s.sup->applyShownProposal (9999).applied);
+    EXPECT_FALSE (s.sup->applyShownProposal (9999, AiApplySource::HumanClick).applied);
 
     // A world-changing event after the proposal was accepted.
     s.sup->invalidate();
-    EXPECT_EQ (s.sup->applyShownProposal (id).refusal, AiRefusal::StaleGeneration);
+    EXPECT_EQ (s.sup->applyShownProposal (id, AiApplySource::HumanClick).refusal, AiRefusal::StaleGeneration);
 
     s.rig.flush();
     EXPECT_TRUE (s.rig.drain().empty());
@@ -922,7 +937,7 @@ TEST (SupervisorApply, TheControllerHasTheLastWord)
     s.rig.flush();
     (void) s.rig.drain();
 
-    const auto out = s.sup->applyShownProposal (id);
+    const auto out = s.sup->applyShownProposal (id, AiApplySource::HumanClick);
     EXPECT_FALSE (out.applied);
     ASSERT_TRUE (out.controllerStatus.has_value());
     EXPECT_EQ (*out.controllerStatus, Status::NotDeeper);
@@ -942,25 +957,25 @@ TEST (SupervisorApply, ReleaseRateLimitsAreEnforcedAcrossTheApp)
     const auto ib = s.show (releaseP (b, 2000.0));
     const auto ic = s.show (releaseP (c, 3000.0));
 
-    ASSERT_TRUE (s.sup->applyShownProposal (ia).applied);
+    ASSERT_TRUE (s.sup->applyShownProposal (ia, AiApplySource::HumanClick).applied);
     // One AI release in flight per slot.
     s.rig.pump (s.rig.noise.hop());               // the snapshot now shows the running release
-    EXPECT_EQ (s.sup->applyShownProposal (ib).refusal, AiRefusal::ReleaseRunning);
+    EXPECT_EQ (s.sup->applyShownProposal (ib, AiApplySource::HumanClick).refusal, AiRefusal::ReleaseRunning);
 
     s.rig.pumpQuiet (15000.0);                    // -6: waits one step, then clears
     ASSERT_FALSE (s.rig.controller.activeForTest (0, 0));
     s.supMs += 60 * 1000;                         // 60 s later: too soon
-    EXPECT_EQ (s.sup->applyShownProposal (ib).refusal, AiRefusal::ReleaseTooSoon);
+    EXPECT_EQ (s.sup->applyShownProposal (ib, AiApplySource::HumanClick).refusal, AiRefusal::ReleaseTooSoon);
     s.supMs += 61 * 1000;                         // 121 s after the first
     s.rig.pump (s.rig.noise.hop());               // a fresh snapshot
-    ASSERT_TRUE (s.sup->applyShownProposal (ib).applied);
+    ASSERT_TRUE (s.sup->applyShownProposal (ib, AiApplySource::HumanClick).applied);
 
     s.rig.pumpQuiet (15000.0);
     ASSERT_FALSE (s.rig.controller.activeForTest (0, 1));
     s.supMs += 121 * 1000;
     s.rig.pump (s.rig.noise.hop());
     // The third release of the same call.
-    EXPECT_EQ (s.sup->applyShownProposal (ic).refusal, AiRefusal::TooManyReleasesInTurn);
+    EXPECT_EQ (s.sup->applyShownProposal (ic, AiApplySource::HumanClick).refusal, AiRefusal::TooManyReleasesInTurn);
     EXPECT_TRUE (s.rig.controller.activeForTest (0, 2));
 }
 
@@ -969,8 +984,8 @@ TEST (SupervisorApply, AnInvalidatingEventCancelsARunningReleaseButKeepsTheDepth
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -18.0);
     const auto id = s.show (releaseP (nid, 1000.0));
-    ASSERT_TRUE (s.sup->applyShownProposal (id).applied);
-    s.rig.pump (s.rig.noise.hop());
+    ASSERT_TRUE (s.sup->applyShownProposal (id, AiApplySource::HumanClick).applied);
+    s.rig.pumpQuiet (10500.0);
     ASSERT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -12.0);
     ASSERT_TRUE (s.rig.controller.supervisorReleaseForTest (0, 0));
 
@@ -990,7 +1005,7 @@ TEST (Undo, DeepenRestoresFromDb)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -6.0);
-    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)));
+    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)), AiApplySource::HumanClick);
     ASSERT_TRUE (applied.applied);
     s.rig.pump (s.rig.noise.hop());
     ASSERT_DOUBLE_EQ (s.rig.controller.deepestDbForTest (0, 0), -12.0);
@@ -1022,7 +1037,7 @@ TEST (Undo, DeepenSupersededWhenDepthChanged)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -6.0);
-    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)));
+    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)), AiApplySource::HumanClick);
     ASSERT_TRUE (applied.applied);
     (void) s.rig.drain();
 
@@ -1044,7 +1059,7 @@ TEST (Undo, DeepenSupersededWhenTheDepthCameBackByAnotherRoute)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -6.0);
-    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)));
+    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)), AiApplySource::HumanClick);
     ASSERT_TRUE (applied.applied);
     ASSERT_TRUE (s.rig.controller.retuneForTest (0, 0, -18.0, NotchController::RetuneReason::Deepen));
     ASSERT_TRUE (s.rig.controller.retuneForTest (0, 0, -12.0, NotchController::RetuneReason::Release));
@@ -1059,7 +1074,7 @@ TEST (Undo, SupersededWhenTheNotchIsGone)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -6.0);
-    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)));
+    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)), AiApplySource::HumanClick);
     ASSERT_TRUE (applied.applied);
     s.rig.controller.clearAll();   // CLEAR ALL
     s.rig.flush();
@@ -1070,7 +1085,7 @@ TEST (Undo, HoldCancels)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -12.0);
-    const auto applied = s.sup->applyShownProposal (s.show (holdP (nid, 1000.0, 300)));
+    const auto applied = s.sup->applyShownProposal (s.show (holdP (nid, 1000.0, 300)), AiApplySource::HumanClick);
     ASSERT_TRUE (applied.applied);
     EXPECT_GT (s.rig.controller.aiHoldUntilLiveMsForTest (0, 0), 0.0);
     s.rig.pumpQuiet (5000.0);
@@ -1087,9 +1102,9 @@ TEST (Undo, ReleaseInProgressRestores)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -18.0);
-    const auto applied = s.sup->applyShownProposal (s.show (releaseP (nid, 1000.0)));
+    const auto applied = s.sup->applyShownProposal (s.show (releaseP (nid, 1000.0)), AiApplySource::HumanClick);
     ASSERT_TRUE (applied.applied);
-    s.rig.pump (s.rig.noise.hop());
+    s.rig.pumpQuiet (10500.0);
     ASSERT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -12.0);
     ASSERT_EQ (s.rig.controller.releasedStepsForTest (0, 0), 1);
     (void) s.rig.drain();
@@ -1114,9 +1129,9 @@ TEST (Undo, ReleaseUndoNeverGoesPastTheLiveCeiling)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -18.0);
-    const auto applied = s.sup->applyShownProposal (s.show (releaseP (nid, 1000.0)));
+    const auto applied = s.sup->applyShownProposal (s.show (releaseP (nid, 1000.0)), AiApplySource::HumanClick);
     ASSERT_TRUE (applied.applied);
-    s.rig.pump (s.rig.noise.hop());
+    s.rig.pumpQuiet (10500.0);
     ASSERT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -12.0);
     s.rig.controller.setNotchDefaults (30.0, -14.0);   // the slider came UP while it released
     EXPECT_TRUE (s.sup->undoAiEntry (applied.entryId).undone);
@@ -1127,7 +1142,7 @@ TEST (Undo, CompletedReleaseIsNotUndoable)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -12.0);
-    const auto applied = s.sup->applyShownProposal (s.show (releaseP (nid, 1000.0)));
+    const auto applied = s.sup->applyShownProposal (s.show (releaseP (nid, 1000.0)), AiApplySource::HumanClick);
     ASSERT_TRUE (applied.applied);
     s.rig.pumpQuiet (30000.0);
     ASSERT_FALSE (s.rig.controller.activeForTest (0, 0));
@@ -1150,10 +1165,10 @@ TEST (Undo, AllRunsInReverse)
     SupRig s;
     const auto a = s.rig.place (0, 1000.0, -6.0);
     const auto b = s.rig.place (1, 2000.0, -12.0);
-    const auto e1 = s.sup->applyShownProposal (s.show (deepenP (a, 1000.0, -12.0)));
-    const auto e2 = s.sup->applyShownProposal (s.show (holdP (b, 2000.0)));
+    const auto e1 = s.sup->applyShownProposal (s.show (deepenP (a, 1000.0, -12.0)), AiApplySource::HumanClick);
+    const auto e2 = s.sup->applyShownProposal (s.show (holdP (b, 2000.0)), AiApplySource::HumanClick);
     s.rig.pump (s.rig.noise.hop());
-    const auto e3 = s.sup->applyShownProposal (s.show (deepenP (a, 1000.0, -18.0)));
+    const auto e3 = s.sup->applyShownProposal (s.show (deepenP (a, 1000.0, -18.0)), AiApplySource::HumanClick);
     ASSERT_TRUE (e1.applied && e2.applied && e3.applied);
     ASSERT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -18.0);
     s.logs.clear();
@@ -1179,7 +1194,7 @@ TEST (Undo, WhileTheBinRingsIsAllowedAndReportsIt)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -6.0);
-    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)));
+    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)), AiApplySource::HumanClick);
     ASSERT_TRUE (applied.applied);
     s.rig.controller.setRingRiskOverrideForTest (std::make_pair (true, 0.6f));
     const auto out = s.sup->undoAiEntry (applied.entryId);
@@ -1266,8 +1281,9 @@ TEST (SupervisorApply, NeverEmitsShallowerSetOrClearDirectly)
                     res = r.controller.cancelHold (nid);
                     break;
             default: isApply = false;
-                    res = r.controller.cancelRelease (nid, pick (nan, inf, depthNow - 6.0, depthNow, 0.0, 3.0, -100.0),
-                                                      (int) pick (-5, 0, 1, 4, 99), Author::Human);
+                    res = r.controller.cancelRelease (nid, pick (nan, inf, depthNow - 6.0, depthNow, 0.0, 3.0, -100.0,
+                                                                 depthNow - 18.0, depthNow + 6.0),
+                                                      Author::Human);
                     break;
         }
         r.flush();
@@ -1303,9 +1319,14 @@ TEST (SupervisorApply, NeverEmitsShallowerSetOrClearDirectly)
             {
                 ASSERT_LT (cmds[0].depthDB, (float) depthNow) << "a cancelled release re-deepens only";
                 ASSERT_GE (cmds[0].depthDB, (float) ceilNow - 0.001f) << "a release undo past the ceiling (iter " << iter << ")";
+                ASSERT_LE (depthNow - cmds[0].depthDB, 6.001) << "a release undo re-deepened more than ONE rung (iter " << iter << ")";
             }
             if (op == 3 && ! cmds.empty())
+            {
                 ASSERT_GT (cmds[0].depthDB, (float) depthNow) << "an undo only gives depth back";
+                ASSERT_LT (cmds[0].depthDB, 0.0f) << "an undo restored to 0 dB (iter " << iter << ")";
+                ASSERT_LE (cmds[0].depthDB - depthNow, 6.001) << "an undo gave back more than ONE rung (iter " << iter << ")";
+            }
         }
         // Whatever happened, nothing was cleared and every notch is inside the window.
         for (int q = 0; q < 6; ++q)
@@ -1365,8 +1386,689 @@ TEST (AiMode, SuggestNeverAppliesOnItsOwnAndAnExplicitApplyDoes)
     EXPECT_TRUE (s.sup->aiLedger().empty());
 
     // The negative control: the same rig, one explicit apply, and the stream DOES change.
-    ASSERT_TRUE (s.sup->applyShownProposal (s.shown[0].id).applied);
+    ASSERT_TRUE (s.sup->applyShownProposal (s.shown[0].id, AiApplySource::HumanClick).applied);
     s.rig.flush();
     EXPECT_FALSE (s.rig.drain().empty());
     EXPECT_FALSE (snapshotOf() == before);
+}
+
+// ===========================================================================
+// Fix round 2 (D18).
+// ===========================================================================
+
+TEST (AiAction, RefusesADeepenOrHoldOnAReleasingNotchAndASecondHold)
+{
+    auto releasing = liveNotch();
+    releasing.supervisorRelease = true;
+    EXPECT_EQ (check (deepenP (5, 1000.0, -12.0), { releasing }), AiRefusal::NotchReleasing);
+    EXPECT_EQ (check (holdP (5, 1000.0), { releasing }), AiRefusal::NotchReleasing);
+
+    auto held = liveNotch();
+    held.held = true;
+    EXPECT_EQ (check (holdP (5, 1000.0), { held }), AiRefusal::HoldAlreadyActive);
+    EXPECT_FALSE (check (deepenP (5, 1000.0, -12.0), { held }).has_value()) << "a deepen under a hold is fine";
+    EXPECT_FALSE (check (holdP (5, 1000.0), { liveNotch() }).has_value());
+}
+
+TEST (SupervisorApply, ASecondHoldIsRefusedUntilTheFirstIsTakenBack)
+{
+    Rig r;
+    const auto nid = r.place (0, 1000.0, -12.0);
+    ASSERT_TRUE (r.controller.holdNotch (nid, 1000.0, 60, Author::Llm).ok());
+    const double until = r.controller.aiHoldUntilLiveMsForTest (0, 0);
+    EXPECT_EQ (r.controller.holdNotch (nid, 1000.0, 600, Author::Llm).status, Status::HoldAlreadyActive);
+    EXPECT_DOUBLE_EQ (r.controller.aiHoldUntilLiveMsForTest (0, 0), until) << "a refused second hold still moved the first";
+    ASSERT_TRUE (r.controller.cancelHold (nid).ok());
+    EXPECT_TRUE (r.controller.holdNotch (nid, 1000.0, 600, Author::Llm).ok());
+}
+
+TEST (SupervisorRelease, AClickRightAfterAnOrdinaryLadderStepStillWaitsAFullTenSeconds)
+{
+    Rig r;
+    const auto nid = r.place (0, 1000.0, -24.0);
+    r.pumpQuiet (30500.0);   // the ORDINARY ladder gives the first rung back
+    ASSERT_DOUBLE_EQ (r.controller.depthDbForTest (0, 0), -18.0);
+    r.events.clear();
+
+    ASSERT_TRUE (r.controller.requestRelease (nid, 1000.0, Author::Llm).ok());
+    r.pumpQuiet (9000.0);
+    EXPECT_DOUBLE_EQ (r.controller.depthDbForTest (0, 0), -18.0) << "a second rung came within 10 s of the click";
+    r.pumpQuiet (1800.0);
+    EXPECT_DOUBLE_EQ (r.controller.depthDbForTest (0, 0), -12.0);
+    ASSERT_FALSE (r.eventsOf (Ev::Kind::Retune).empty());
+    EXPECT_EQ (r.eventsOf (Ev::Kind::Retune)[0].author, Author::Llm);
+}
+
+TEST (Undo, TheRestoreDepthIsBelowZeroAndAtMostOneRungShallower)
+{
+    Rig r;
+    const auto nid = r.place (0, 1000.0, -18.0);
+    const auto pr = r.controller.probeNotchByNid (nid);
+    ASSERT_TRUE (pr.found);
+    const auto rev = pr.revision;
+    const auto tryUndo = [&] (double restore)
+    {
+        return r.controller.undoRetune (nid, -18.0, rev, restore, -18.0, Author::Human).status;
+    };
+    EXPECT_EQ (tryUndo (0.0), Status::StateChanged) << "an undo restored the notch to 0 dB";
+    EXPECT_EQ (tryUndo (-6.0), Status::StateChanged) << "an undo gave back two rungs at once";
+    EXPECT_DOUBLE_EQ (r.controller.depthDbForTest (0, 0), -18.0);
+    EXPECT_EQ (tryUndo (-12.0), Status::Ok);
+    EXPECT_DOUBLE_EQ (r.controller.depthDbForTest (0, 0), -12.0);
+}
+
+TEST (Undo, AReleaseUndoGivesBackOneRungAtATime)
+{
+    SupRig s;
+    const auto nid = s.rig.place (0, 1000.0, -24.0);
+    const auto applied = s.sup->applyShownProposal (s.show (releaseP (nid, 1000.0)), AiApplySource::HumanClick);
+    ASSERT_TRUE (applied.applied);
+    s.rig.pumpQuiet (20500.0);
+    ASSERT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -12.0) << "setup: two rungs climbed";
+    EXPECT_TRUE (s.sup->undoAiEntry (applied.entryId).undone);
+    EXPECT_FALSE (s.rig.controller.supervisorReleaseForTest (0, 0));
+    EXPECT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -18.0)
+        << "the undo jumped two rungs back instead of one (a multi-rung re-deepen)";
+}
+
+TEST (Undo, AnOlderEntryWaitsForTheNewerOneOnTheSameNotch)
+{
+    SupRig s;
+    const auto nid = s.rig.place (0, 1000.0, -6.0);
+    const auto a = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)), AiApplySource::HumanClick);
+    s.rig.pump (s.rig.noise.hop());
+    s.forget();
+    const auto b = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -18.0)), AiApplySource::HumanClick);
+    ASSERT_TRUE (a.applied && b.applied);
+    ASSERT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -18.0);
+    s.logs.clear();
+    s.rig.flush();
+    (void) s.rig.drain();
+
+    const auto refused = s.sup->undoAiEntry (a.entryId);
+    EXPECT_FALSE (refused.undone);
+    EXPECT_EQ (refused.blocked, AiApplyLedger::Block::NewerFirst);
+    EXPECT_EQ (refused.state, AiEntryState::Applied) << "a blocked undo must leave the entry undoable";
+    EXPECT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -18.0);
+    EXPECT_TRUE (AiApplyLedger::blockedByNewer (s.sup->aiLedger(), s.sup->aiLedger()[0]));
+    EXPECT_FALSE (AiApplyLedger::blockedByNewer (s.sup->aiLedger(), s.sup->aiLedger()[1]));
+    s.rig.flush();
+    EXPECT_TRUE (s.rig.drain().empty());
+    const auto d = s.events ("ai_decision");
+    ASSERT_EQ (d.size(), 1u);
+    EXPECT_EQ (d[0]["decision"].toString(), "undo_refused");
+    EXPECT_EQ (d[0]["refusal"].toString(), "newer_entry_first");
+    EXPECT_FALSE (d[0].hasProperty ("undo")) << "the old refused+undo:true shape is gone";
+
+    // Newest first works, then the older one.
+    EXPECT_TRUE (s.sup->undoAiEntry (b.entryId).undone);
+    EXPECT_TRUE (s.sup->undoAiEntry (a.entryId).undone);
+    EXPECT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -6.0);
+}
+
+TEST (Undo, UndoAllStillTakesBothBackToTheOriginalDepth)
+{
+    SupRig s;
+    const auto nid = s.rig.place (0, 1000.0, -6.0);
+    const auto a = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)), AiApplySource::HumanClick);
+    s.rig.pump (s.rig.noise.hop());
+    s.forget();
+    const auto b = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -18.0)), AiApplySource::HumanClick);
+    ASSERT_TRUE (a.applied && b.applied);
+    EXPECT_EQ (s.sup->undoAllAi(), 2);
+    EXPECT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -6.0);
+    for (const auto& e : s.sup->aiLedger())
+        EXPECT_EQ (e.state, AiEntryState::Undone);
+}
+
+TEST (Undo, IsRefusedWhileLaneMMeasuresOrTheEngineIsInSoundcheckButNotInBypass)
+{
+    SupRig s;
+    const auto nid = s.rig.place (0, 1000.0, -6.0);
+    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)), AiApplySource::HumanClick);
+    ASSERT_TRUE (applied.applied);
+    s.rig.pump (s.rig.noise.hop());
+    (void) s.rig.drain();
+    s.logs.clear();
+
+    s.measuring = true;
+    auto out = s.sup->undoAiEntry (applied.entryId);
+    EXPECT_FALSE (out.undone);
+    EXPECT_EQ (out.blocked, AiApplyLedger::Block::Measuring);
+    EXPECT_EQ (out.state, AiEntryState::Applied);
+    EXPECT_EQ (s.sup->undoAllAi(), 0);
+    EXPECT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -12.0);
+    s.measuring = false;
+
+    s.engineMode = AiEngineMode::Soundcheck;
+    out = s.sup->undoAiEntry (applied.entryId);
+    EXPECT_EQ (out.blocked, AiApplyLedger::Block::EngineSoundcheck);
+    EXPECT_EQ (s.sup->undoAllAi(), 0);
+    EXPECT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -12.0);
+    s.rig.flush();
+    EXPECT_TRUE (s.rig.drain().empty());
+
+    const auto d = s.events ("ai_decision");
+    ASSERT_GE (d.size(), 4u);
+    for (const auto& v : d)
+        EXPECT_EQ (v["decision"].toString(), "undo_refused");
+    EXPECT_EQ (d[0]["refusal"].toString(), "measuring");
+
+    // BYPASS: the taps still feed the detector and a person is at the desk -- allowed.
+    s.engineMode = AiEngineMode::Bypass;
+    EXPECT_TRUE (s.sup->undoAiEntry (applied.entryId).undone);
+    EXPECT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -6.0);
+}
+
+TEST (SupervisorApply, AFailedUndoIsLoggedAsUndoRefusedNotAsARefusedApply)
+{
+    SupRig s;
+    const auto nid = s.rig.place (0, 1000.0, -6.0);
+    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)), AiApplySource::HumanClick);
+    ASSERT_TRUE (applied.applied);
+    ASSERT_TRUE (s.rig.controller.retuneForTest (0, 0, -18.0, NotchController::RetuneReason::Deepen));
+    s.rig.flush();
+    s.logs.clear();
+    EXPECT_FALSE (s.sup->undoAiEntry (applied.entryId).undone);
+    const auto d = s.events ("ai_decision");
+    ASSERT_EQ (d.size(), 1u);
+    EXPECT_EQ (d[0]["decision"].toString(), "undo_refused");
+    EXPECT_EQ (d[0]["refusal"].toString(), "state_changed");
+    EXPECT_FALSE (d[0].hasProperty ("undo"));
+    EXPECT_EQ ((int) d[0]["entry"], (int) applied.entryId);
+}
+
+TEST (SupervisorApply, EveryLedgerDemotionWritesALogLineWithItsEntry)
+{
+    // invalidated: a running release cancelled by a world-changing event.
+    {
+        SupRig s;
+        const auto nid = s.rig.place (0, 1000.0, -18.0);
+        const auto applied = s.sup->applyShownProposal (s.show (releaseP (nid, 1000.0)), AiApplySource::HumanClick);
+        ASSERT_TRUE (applied.applied);
+        s.rig.pumpQuiet (10500.0);
+        s.logs.clear();
+        s.sup->invalidate();
+        const auto d = s.events ("ai_decision");
+        ASSERT_EQ (d.size(), 1u);
+        EXPECT_EQ (d[0]["decision"].toString(), "invalidated");
+        EXPECT_EQ ((int) d[0]["entry"], (int) applied.entryId);
+        EXPECT_EQ (d[0]["state"].toString(), "superseded");
+    }
+    // superseded: the notch moved on without the AI.
+    {
+        SupRig s;
+        const auto nid = s.rig.place (0, 1000.0, -6.0);
+        const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)), AiApplySource::HumanClick);
+        ASSERT_TRUE (applied.applied);
+        ASSERT_TRUE (s.rig.controller.retuneForTest (0, 0, -18.0, NotchController::RetuneReason::Deepen));
+        s.rig.flush();
+        s.logs.clear();
+        s.sup->tick();
+        const auto d = s.events ("ai_decision");
+        ASSERT_EQ (d.size(), 1u);
+        EXPECT_EQ (d[0]["decision"].toString(), "superseded");
+        EXPECT_EQ (d[0]["reason"].toString(), "notch_moved_on");
+        EXPECT_EQ ((int) d[0]["entry"], (int) applied.entryId);
+        s.logs.clear();
+        s.supMs += 1000;
+        s.sup->tick();
+        EXPECT_TRUE (s.events ("ai_decision").empty()) << "a demotion is logged once, not on every tick";
+    }
+    // superseded: the supervisor release was cancelled by a ringing bin (the flag lowered in runOnce).
+    {
+        SupRig s;
+        const auto nid = s.rig.place (0, 1000.0, -24.0);
+        const auto applied = s.sup->applyShownProposal (s.show (releaseP (nid, 1000.0)), AiApplySource::HumanClick);
+        ASSERT_TRUE (applied.applied);
+        s.rig.pumpQuiet (10500.0);
+        s.rig.controller.setRingRiskOverrideForTest (
+            std::make_pair (true, NotchController::kRiskFreezeFraction * CandidateScorer::kConfirmScore));
+        s.rig.pump (s.rig.noise.hop());
+        ASSERT_FALSE (s.rig.controller.supervisorReleaseForTest (0, 0));
+        s.logs.clear();
+        s.sup->tick();
+        const auto d = s.events ("ai_decision");
+        ASSERT_EQ (d.size(), 1u);
+        EXPECT_EQ (d[0]["decision"].toString(), "superseded");
+        EXPECT_EQ (d[0]["reason"].toString(), "release_cancelled");
+    }
+}
+
+TEST (SupervisorApply, VerdictsAreReadOnlyAndNeverReadTheApp)
+{
+    const auto build = [] (SupRig& s)
+    {
+        const auto nid = s.rig.place (0, 1000.0, -6.0);
+        s.show (deepenP (nid, 1000.0, -12.0));
+        s.show (holdP (nid, 1000.0));
+    };
+    const auto dump = [] (const SupRig& s)
+    {
+        juce::String out;
+        for (const auto& v : s.logs)
+            out << juce::JSON::toString (v, true) << "\n";
+        return out;
+    };
+    SupRig a, b;
+    build (a);
+    build (b);
+
+    // Before any tick there is nothing captured: refuse, and do not read the app to find out.
+    const int before0 = a.readCalls;
+    for (const auto& v : a.sup->applyVerdicts())
+        EXPECT_EQ (v.refusal, AiRefusal::UnknownNid);
+    EXPECT_EQ (a.readCalls, before0);
+
+    a.sup->tick();
+    b.sup->tick();
+    const auto reference = b.sup->applyVerdicts();
+    ASSERT_EQ (reference.size(), 2u);
+    const int readsAfterTick = a.readCalls;
+    for (int i = 0; i < 50; ++i)
+        EXPECT_TRUE (a.sup->applyVerdicts() == reference) << i;
+    EXPECT_EQ (a.readCalls, readsAfterTick) << "applyVerdicts() read the app (readAiState mutates the ring-risk hold)";
+
+    // The next tick decides and logs exactly what it would have without the 50 calls.
+    a.supMs += 1000;
+    b.supMs += 1000;
+    a.sup->tick();
+    b.sup->tick();
+    EXPECT_EQ (dump (a), dump (b));
+    EXPECT_EQ (a.sup->proposals().size(), b.sup->proposals().size());
+    EXPECT_TRUE (a.sup->applyVerdicts() == b.sup->applyVerdicts());
+}
+
+// ===========================================================================
+// A property test with a LIVE tap: the ordinary ladder runs, tones come and go,
+// ring risk rises and falls, and a person (apply / undo / undo all / slider /
+// engine mode / lane M) interleaves with all of it. Nothing may ever get a notch
+// into a state the apply path does not allow.
+// ===========================================================================
+
+TEST (SupervisorApply, LiveTapPropertyTestKeepsEveryRule)
+{
+    SupRig s;
+    auto& r = s.rig;
+    r.controller.setDetectionActive (true);
+    std::mt19937 rng { 20261203u };
+    const auto rnd = [&] (int n) { return (int) (rng() % (std::uint32_t) n); };
+
+    // The set of frequencies the fuzz places notches at, and the tones it plays.
+    const double freqs[] = { 500.0, 1007.8125, 2015.625, 3984.375, 6000.0 };
+    const double ceilings[] = { -24.0, -18.0, -12.0 };
+    SineSource tone;
+    bool toneOn = false;
+
+    // --- bookkeeping for the invariants --------------------------------------------------
+    std::uint32_t generation = 1;
+    const double tol = 2.0 * kBlockMs;
+    std::map<std::uint32_t, double> lastShallowerLive;   // nid -> live ms of the previous shallower step (any author)
+    std::map<std::uint32_t, double> clickLive;           // nid -> live ms of the latest supervisor-release click
+    struct UndoExpect { std::uint32_t nid; double fromDb; };
+    std::vector<UndoExpect> expectUndo;
+    std::map<std::pair<int, int>, std::pair<float, float>> hzQ;   // (lane,index) -> (hz, q) since its placement
+    int acceptDeepen = 0, acceptHold = 0, acceptRelease = 0;
+    int undoDeepen = 0, undoHold = 0, undoRelease = 0, undoAllCalls = 0, undoAllItems = 0;
+    int refusedNewer = 0, refusedBlocked = 0;
+    int stepsLlm = 0, stepsLadder = 0, stepsHumanUndo = 0, deepenDetector = 0, clearsLlm = 0, ceilingEvents = 0;
+    int releasesCancelledByRing = 0;
+    std::string failure;
+
+    const auto fail = [&] (const std::string& why) { if (failure.empty()) failure = why; };
+
+    const auto processStep = [&]
+    {
+        const double live = r.controller.liveMsForTest();
+        // Placements reset the frequency / Q tracking of their (lane, index).
+        for (const auto& e : r.events)
+            if (e.kind == Ev::Kind::Set || e.kind == Ev::Kind::Clear)
+                hzQ.erase ({ e.lane, e.index });
+
+        for (const auto& e : r.events)
+        {
+            const bool llm = e.author == Author::Llm;
+            if (e.kind == Ev::Kind::Retune)
+            {
+                if (! (e.depthDb < 0.0f) || e.depthDb < -24.001f)
+                    fail ("retune depth outside [-24, 0): " + std::to_string (e.depthDb));
+                if (r.controller.activeForTest (e.lane, e.index)
+                    && e.depthDb < (float) r.controller.ceilingDbForTest (e.lane, e.index) - 0.01f)
+                    fail ("retune past the ceiling in force");
+                if (e.retuneReason == NotchController::RetuneReason::Ceiling)
+                    ++ceilingEvents;
+                const bool shallower = e.depthDb > e.fromDepthDb + 0.001f;
+                if (llm && ! shallower && e.depthDb < e.fromDepthDb - 6.01f)
+                    fail ("an AI deepen of more than one rung");
+                if (shallower)
+                {
+                    const double rise = (double) e.depthDb - (double) e.fromDepthDb;
+                    if (llm)
+                    {
+                        if (e.retuneReason != NotchController::RetuneReason::Release)
+                            fail ("an AI path made a notch shallower for a reason other than a release step");
+                        if (std::fabs (rise - 6.0) > 0.01)
+                            fail ("a release step that was not exactly one rung");
+                        const auto lp = lastShallowerLive.find (e.nid);
+                        if (lp != lastShallowerLive.end() && live - lp->second < NotchController::kReleaseStepMs - tol)
+                            fail ("a release step sooner than 10 s after the previous shallower step");
+                        const auto cl = clickLive.find (e.nid);
+                        if (cl == clickLive.end() || live - cl->second < NotchController::kReleaseStepMs - tol)
+                            fail ("a release step sooner than 10 s after the click");
+                        ++stepsLlm;
+                    }
+                    else if (e.author == Author::Human && e.retuneReason == NotchController::RetuneReason::Undo)
+                    {
+                        // An undo restores EXACTLY the recorded from_db, < 0, at most one rung shallower.
+                        bool matched = false;
+                        for (std::size_t i = 0; i < expectUndo.size() && ! matched; ++i)
+                            if (expectUndo[i].nid == e.nid && std::fabs (expectUndo[i].fromDb - (double) e.depthDb) < 1.0e-3)
+                            {
+                                matched = true;
+                                expectUndo.erase (expectUndo.begin() + (std::ptrdiff_t) i);
+                            }
+                        if (! matched)
+                            fail ("a shallower undo that restores something other than a recorded from_db");
+                        if (! (e.depthDb < 0.0f))
+                            fail ("an undo restored 0 dB");
+                        if (rise > 6.01)
+                            fail ("an undo gave back more than one rung");
+                        ++stepsHumanUndo;
+                    }
+                    else if (e.author == Author::Detector)
+                        ++stepsLadder;
+                    else
+                        fail ("a shallower step by an unexpected author");
+                    lastShallowerLive[e.nid] = live;
+                }
+                else if (e.author == Author::Detector && e.retuneReason == NotchController::RetuneReason::Deepen)
+                    ++deepenDetector;
+                if (e.author == Author::Human && e.retuneReason == NotchController::RetuneReason::Undo && ! shallower
+                    && (double) e.fromDepthDb - (double) e.depthDb > 6.01)
+                    fail ("a release undo re-deepened more than one rung");
+            }
+            else if (e.kind == Ev::Kind::Clear)
+            {
+                if (e.author == Author::Human)
+                    fail ("a supervisor / undo path cleared a notch");
+                if (llm)
+                {
+                    if (e.reason != NotchController::ClearReason::SupervisorRelease)
+                        fail ("an AI path cleared a notch other than by the final release step");
+                    if (std::fabs (e.depthDb - (-6.0f)) > 0.01f)
+                        fail ("a release clear from a depth other than the last rung");
+                    const auto lp = lastShallowerLive.find (e.nid);
+                    if (lp != lastShallowerLive.end() && live - lp->second < NotchController::kReleaseStepMs - tol)
+                        fail ("the final release step sooner than 10 s after the previous shallower step");
+                    const auto cl = clickLive.find (e.nid);
+                    if (cl == clickLive.end() || live - cl->second < NotchController::kReleaseStepMs - tol)
+                        fail ("the final release step sooner than 10 s after the click");
+                    ++clearsLlm;
+                }
+                lastShallowerLive[e.nid] = live;
+            }
+        }
+
+        const auto cmds = r.drain();
+        for (const auto& c : cmds)
+        {
+            if (c.type == NotchCommandType::Set)
+            {
+                if (! (std::isfinite (c.depthDB) && c.depthDB < 0.0f && c.depthDB >= -24.0f))
+                    fail ("a Set command outside [-24, 0): " + std::to_string (c.depthDB));
+                const auto key = std::make_pair ((int) c.channel, (int) c.index);
+                const auto it = hzQ.find (key);
+                if (it == hzQ.end())
+                    hzQ[key] = { c.frequency, c.Q };
+                else if (it->second.first != c.frequency || it->second.second != c.Q)
+                    fail ("a retune moved the frequency or the Q");
+            }
+            else
+            {
+                bool matched = false;
+                for (const auto& e : r.events)
+                    matched = matched || (e.kind == Ev::Kind::Clear && e.lane == c.channel && e.index == c.index);
+                if (! matched)
+                    fail ("a Clear command with no Clear event");
+            }
+        }
+        r.events.clear();
+
+        // The model itself.
+        for (int idx = 0; idx < 8; ++idx)
+            if (r.controller.activeForTest (0, idx))
+            {
+                const double d = r.controller.depthDbForTest (0, idx);
+                if (! (d < 0.0 && d >= -24.0))
+                    fail ("a live notch outside [-24, 0)");
+                if (d < r.controller.ceilingDbForTest (0, idx) - 0.01)
+                    fail ("a live notch past its ceiling");
+            }
+    };
+
+    const auto advance = [&] (double ms)
+    {
+        const int hops = std::max (1, (int) std::lround (ms / kBlockMs));
+        for (int i = 0; i < hops && failure.empty(); ++i)
+        {
+            r.pump (toneOn ? tone.hop() : r.noise.hop());
+            s.supMs += 11;
+            processStep();
+        }
+    };
+
+    struct Active { std::uint32_t nid; double hz; int idx; };
+    const auto actives = [&]
+    {
+        std::vector<Active> out;
+        NotchController::SnapshotBuffer snap {};
+        r.controller.copySnapshot (snap);
+        for (std::uint32_t i = 0; i < snap.notchCount; ++i)
+            out.push_back ({ snap.notches[i].nid, (double) snap.notches[i].frequency, snap.notches[i].index });
+        return out;
+    };
+
+    const auto place = [&]
+    {
+        for (int tries = 0; tries < 6; ++tries)
+        {
+            const int idx = rnd (6);
+            if (r.controller.activeForTest (0, idx))
+                continue;
+            const double depth = std::array<double, 3> { -6.0, -12.0, -18.0 }[(std::size_t) rnd (3)];
+            if (r.controller.setNotch (0, idx, freqs[idx % 5], 30.0, depth, NotchController::Origin::Detector))
+            {
+                r.flush();
+                processStep();
+            }
+            return;
+        }
+    };
+
+    for (int i = 0; i < 4; ++i)
+        place();
+    r.pump (r.noise.hop());
+    processStep();
+
+    const auto recordUndo = [&] (const std::vector<AiLedgerEntry>& before)
+    {
+        for (const auto& b : before)
+        {
+            if (b.state != AiEntryState::Applied)
+                continue;
+            for (const auto& now : s.sup->aiLedger())
+                if (now.id == b.id && now.state == AiEntryState::Undone)
+                {
+                    if (now.proposal.tool == Tool::Deepen)
+                    {
+                        expectUndo.push_back ({ now.localNid, now.fromDb });
+                        ++undoDeepen;
+                    }
+                    else if (now.proposal.tool == Tool::Hold)
+                        ++undoHold;
+                    else
+                        ++undoRelease;
+                }
+        }
+    };
+
+    const int iterations = 1500;
+    for (int iter = 0; iter < iterations && failure.empty(); ++iter)
+    {
+        const int op = rnd (100);
+        const auto act = actives();
+        const bool haveNotch = ! act.empty();
+        const Active pickN = haveNotch ? act[(std::size_t) rnd ((int) act.size())] : Active { 0, 0.0, 0 };
+
+        if (op < 20)                       // time passes (quiet): the ladder runs
+        {
+            toneOn = false;
+            const double ms[] = { 20.0, 300.0, 2000.0, 9000.0, 11000.0, 31000.0 };
+            advance (ms[rnd (6)]);
+        }
+        else if (op < 28)                  // a tone appears on a notch and vanishes again
+        {
+            if (haveNotch)
+            {
+                tone.freq = pickN.hz;
+                toneOn = true;
+                advance (400.0 + rnd (2500));
+                toneOn = false;
+            }
+        }
+        else if (op < 32)                  // ring risk rises, then falls
+        {
+            r.controller.setRingRiskOverrideForTest (std::make_pair (true, 0.42f));
+            advance (200.0 + rnd (3000));
+            r.controller.setRingRiskOverrideForTest (std::make_pair (true, 0.0f));
+        }
+        else if (op < 54 && haveNotch)     // a person applies a deepen (one third of the time twice: a chain)
+        {
+            const int times = rnd (3) == 0 ? 2 : 1;
+            for (int t = 0; t < times; ++t)
+            {
+                double target = -6.0 * (double) (1 + rnd (4));
+                const auto pr = r.controller.probeNotchByNid (pickN.nid);
+                if (pr.found && rnd (4) != 0)
+                    target = NotchController::nextDeeperRungDb (pr.depthDb, r.controller.ceilingDbForTest (0, pickN.idx));
+                s.forget();
+                const auto out = s.sup->applyShownProposal (s.show (deepenP (pickN.nid, pickN.hz, target), ++generation),
+                                                            AiApplySource::HumanClick);
+                if (out.applied)
+                    ++acceptDeepen;
+                if (t + 1 < times)
+                {
+                    r.pump (r.noise.hop());   // the snapshot catches up between the two clicks
+                    s.supMs += 11;
+                    processStep();
+                }
+            }
+        }
+        else if (op < 60 && haveNotch)     // hold
+        {
+            s.forget();
+            const auto out = s.sup->applyShownProposal (s.show (holdP (pickN.nid, pickN.hz, 30 + rnd (200)), ++generation),
+                                                        AiApplySource::HumanClick);
+            if (out.applied)
+                ++acceptHold;
+        }
+        else if (op < 74 && haveNotch)     // release (the policy clock moves past the 2-minute gap first)
+        {
+            s.supMs += 125 * 1000;
+            s.forget();
+            const auto out = s.sup->applyShownProposal (s.show (releaseP (pickN.nid, pickN.hz), ++generation),
+                                                        AiApplySource::HumanClick);
+            if (out.applied)
+            {
+                ++acceptRelease;
+                clickLive[pickN.nid] = r.controller.liveMsForTest();
+            }
+        }
+        else if (op < 90)                  // undo one entry (any, newest or not)
+        {
+            const auto& led = s.sup->aiLedger();
+            if (! led.empty())
+            {
+                const auto before = led;
+                // Mostly an entry that can still be undone, the OLDEST half of the time (that is the one a
+                // newer entry of the same notch blocks); sometimes any entry at all.
+                std::vector<std::uint32_t> open;
+                for (const auto& e : led)
+                    if (e.state == AiEntryState::Applied)
+                        open.push_back (e.id);
+                auto id = led[(std::size_t) rnd ((int) led.size())].id;
+                if (! open.empty() && rnd (5) != 0)
+                    id = rnd (2) == 0 ? open.front() : open[(std::size_t) rnd ((int) open.size())];
+                const auto out = s.sup->undoAiEntry (id);
+                if (out.blocked == AiApplyLedger::Block::NewerFirst)
+                    ++refusedNewer;
+                else if (out.blocked != AiApplyLedger::Block::None)
+                    ++refusedBlocked;
+                recordUndo (before);
+            }
+        }
+        else if (op < 93)                  // undo all
+        {
+            const auto before = s.sup->aiLedger();
+            const int n = s.sup->undoAllAi();
+            ++undoAllCalls;
+            undoAllItems += n;
+            recordUndo (before);
+        }
+        else if (op < 95)                  // the slider
+        {
+            // Events queued by an earlier apply / undo are judged against the ceiling that was in force
+            // when they were emitted: let them out before the slider moves.
+            r.flush();
+            processStep();
+            r.controller.setNotchDefaults (30.0, ceilings[rnd (3)]);
+        }
+        else if (op < 97)                  // engine mode / lane M
+        {
+            s.engineMode = std::array<AiEngineMode, 3> { AiEngineMode::Auto, AiEngineMode::Bypass, AiEngineMode::Soundcheck }[(std::size_t) rnd (3)];
+            s.measuring = rnd (4) == 0;
+            s.sup->invalidate();
+            advance (50.0);
+            s.engineMode = AiEngineMode::Auto;
+            s.measuring = false;
+        }
+        else if (op < 99)
+            place();
+        else                               // the tap dies for a moment (the ladder is inert)
+        {
+            for (int k = 0; k < 20; ++k)
+            {
+                r.flush();
+                processStep();
+            }
+        }
+
+        s.sup->tick();
+        for (const auto& e : s.sup->aiLedger())
+            if (e.state == AiEntryState::Superseded && e.proposal.tool == Tool::Release)
+                releasesCancelledByRing = std::max (releasesCancelledByRing, 1);
+        ASSERT_TRUE (failure.empty()) << failure << " (iteration " << iter << ")";
+    }
+    ASSERT_TRUE (failure.empty()) << failure;
+
+    // Teeth: every accept path and every interesting event was really reached.
+    std::cout << "[fuzz] deepen " << acceptDeepen << " hold " << acceptHold << " release " << acceptRelease
+              << " | undo deepen " << undoDeepen << " hold " << undoHold << " release " << undoRelease
+              << " | undoAll " << undoAllCalls << "/" << undoAllItems << " newerFirst " << refusedNewer
+              << " blocked " << refusedBlocked << " | steps llm " << stepsLlm << " ladder " << stepsLadder
+              << " humanUndo " << stepsHumanUndo << " detectorDeepen " << deepenDetector << " llmClears " << clearsLlm
+              << " ceilingEvents " << ceilingEvents << " cancelledByRing " << releasesCancelledByRing << "\n";
+    EXPECT_GE (acceptDeepen, 30);
+    EXPECT_GE (acceptHold, 30);
+    EXPECT_GE (acceptRelease, 50);
+    EXPECT_GE (undoDeepen, 15);
+    EXPECT_GE (undoHold, 30);
+    EXPECT_GE (undoRelease, 15);
+    EXPECT_GE (undoAllItems, 15);
+    EXPECT_GE (refusedNewer, 2) << "no undo of an older entry was ever blocked by a newer one";
+    EXPECT_GE (stepsLlm, 8) << "no release ever climbed: the property was never tested";
+    EXPECT_GE (stepsLadder, 100) << "the ordinary ladder never ran";
+    EXPECT_GE (stepsHumanUndo, 15);
+    EXPECT_GE (deepenDetector, 50) << "tones never made the ordinary path deepen";
+    EXPECT_GE (clearsLlm, 3);
 }
