@@ -1,5 +1,21 @@
 # Ghi chú cho team test — AZ Soundtech Hands-free v1.6.0
 
+## Đang chờ bản sau — lane C2 (mạng nơ-ron làm sâu độ sâu khởi điểm): CHƯA đóng gói, và khi đóng gói thì vẫn khoá
+
+**Âm thanh không đổi gì.** Bản có lane C2 chạy y như 1.6.0 ở mọi nấc của công tắc AI: mạng nơ-ron đi kèm là model
+**chưa huấn luyện** nên bị khoá ở quyền `shadow` — nó chỉ chấm điểm và ghi log, **không đào sâu notch nào**.
+Mạng chỉ được phép đào sâu (tối đa 6 dB, ở đúng tần số detector đã chọn, trong ít nhất 300 ms đầu) khi có một model
+huấn luyện từ nhãn **thật** và đạt cổng độ chính xác ≥ 95 % trên ≥ 60 ca giữ lại. Hiện chưa có nhãn thật nào, nên chưa có model đó.
+
+> ### Việc bạn làm được ngay để mở khoá nó
+> **Bấm nút `GOOD` hoặc `FALSE` trên các notch trong mọi buổi test** (GOOD = đúng là hú, FALSE = đặt oan; FALSE còn xoá
+> notch) và **gửi lại các file log `session-*.jsonl`** ở `%APPDATA%\AZSoundtech\HandsFree\logs\`.
+> Cần **≥ 300 verdict từ ≥ 6 buổi** (session khác nhau, càng nhiều phòng / thiết bị càng tốt) mới huấn luyện nổi một
+> model đáng tin. Notch không bấm gì thì không có nhãn. Log có tên thiết bị và phổ của phòng: gửi qua kênh alpha, đừng đăng công khai.
+
+Không có gì mới để bạn nhìn thấy hay bấm trong lane này. Nếu một ngày một bản có model thật, ghi chú của bản đó sẽ nói
+rõ; notch do mạng đào sâu sẽ hiện chữ `N` ở cột `BY` (`N>D` nếu detector đào thêm sau đó), và nấc `TỰ LÁI` vẫn do bản L3c mở.
+
 Ngày build: 2026-11-12 (`main` `758fd80`) · gate ctest đạt (1102 test đăng ký) · installer
 `AZSoundtech-Handsfree-Setup-1.6.0.exe`.
 

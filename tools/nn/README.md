@@ -7,11 +7,12 @@ các ngả rẽ: Q23–Q25 trong `docs/superpowers/decisions/2026-11-09-ai-integ
 | File | Việc | Phụ thuộc |
 |---|---|---|
 | `reference_forward.py` | bảng 16 đặc trưng + forward MLP, nguồn sự thật phía Python (so với `rawFeatures` của C++ bằng `classifier-parity-v1.json`) | stdlib |
-| `dataset.py` | log session (schema 2, 3) → dataset JSONL + manifest; cách chia theo session | stdlib |
+| `dataset.py` | log session (schema 2, 3, 4) → dataset JSONL + manifest; cách chia theo session | stdlib |
 | `train_mlp.py` | huấn luyện MLP 16-16-8-1, xuất đúng định dạng `CandidateClassifier::parseWeights` | **numpy** |
 | `evaluate.py` | AUC, mốc `score` hiện tại, tỉ lệ đặt oan bị bắt ở ngưỡng giữ 95 % hú thật; ghi `eval-report.json` | stdlib |
 | `gate.py` | cổng đóng-theo-mặc-định; ngưỡng ở **một chỗ** (`THRESHOLDS`, Q24) | stdlib |
 | `check_embedded_models.py` | ctest `nn_embedded_model_gate`: mỗi file CMake nhúng (`HANDSFREE_EMBEDDED_MODELS`) phải là `untrained-*` ghim hoặc qua cổng; `--model-file` | stdlib |
+| `export_assist.py` | lane C2: đường duy nhất ghi `authority: assist` (sau `gate.py --for assist`); xem mục cuối | stdlib |
 | `slim_log.py` | thu nhỏ log để commit được (chỉ dùng cho log tổng hợp) | stdlib |
 | `make_fixture.py` | sinh fixture C1a (trọng số ngẫu nhiên + 64 ca parity) | stdlib |
 
@@ -146,3 +147,40 @@ chạy lại bằng toolchain khác có thể cho số hàng khác chút.
 - **Mọi tỉ lệ và AUC phải trong [0, 1]; mọi bộ đếm là số nguyên không âm.** Ngoài khoảng là trượt.
 - **Model `untrained-*` được ghim theo nội dung** trong `check_embedded_models.py` (`PLACEHOLDERS`: id → sha256 của file). Đổi tên trọng số đã huấn
   luyện thành `untrained-x` không qua được.
+
+## Quyền `assist`: cách tạo một model cho mạng làm sâu độ sâu khởi điểm (lane C2)
+
+Chỉ cần khi đã có model **thật** qua cổng shadow ở trên. Mọi thứ vẫn offline; model nhúng hôm nay là
+`untrained-fixture-v1` với quyền `shadow` (không có trường `authority`) và **không có đường nào** để nó thành `assist`.
+Spec: `docs/superpowers/specs/2026-11-09-ai-drive-design.md` §4; quyết định D4, D5, D8 trong
+`docs/superpowers/decisions/2026-11-09-ai-drive.md`.
+
+File trọng số mang hai trường tuỳ chọn: `"authority": "shadow" | "assist"` và `"assist_threshold"` (số trong
+[0,5; 1,0]). App xem thiếu / sai chính tả / NaN / ngoài miền là `shadow`. Mạng chỉ được làm một việc: notch mà detector
+đã quyết đặt và đủ `kConfirmScore`, nếu điểm mạng ≥ `assist_threshold` thì bắt đầu ở −12 dB thay vì −6 dB (vẫn bị trần
+kẹp, không đụng Soundcheck, chỉ ở AUTO, và chỉ khi chế độ AI là `TỰ LÁI` — nấc này hiện còn khoá ở giao diện).
+
+| File | Việc |
+|---|---|
+| `evaluate.py` | in thêm một gợi ý: ngưỡng thấp nhất trên **tập huấn luyện** cho độ chính xác ≥ 0,95. Chỉ là gợi ý. |
+| `gate.py --for assist` | chạy cổng shadow (không đổi, không ngưỡng nào bị nới) **và** cổng assist (D5): trên các session giữ lại, ≥ **60** dòng mạng sẽ boost (điểm ≥ ngưỡng) và ≥ **95 %** trong đó là hú thật (nhãn 1); file trọng số phải khai `authority: assist` + ngưỡng hợp lệ và báo cáo phải đo đúng ngưỡng đó, đúng file đó (sha256). Chỉ dữ liệu thật. |
+| `export_assist.py` | **đường duy nhất ghi `authority: assist`**: chép model shadow, thêm hai trường, đánh giá lại **chính file mới** (sha256 của nó vào báo cáo), ghi `<tên>.eval-report.json` / `.manifest.json` / `.meta.json` cạnh nó, chạy `gate.py --for assist`; trượt thì xoá hết những gì đã ghi và thoát 1. Từ chối id `untrained-*` / `synthetic-*`. |
+| `check_embedded_models.py` | thêm: model nhúng khai `assist` mà thiếu báo cáo assist khớp sha thì trượt; `untrained-*` / `synthetic-*` mà khai `assist` thì trượt; `authority` lạ thì trượt. |
+
+```bash
+# sau bước 1-4 ở trên (model shadow candidate-v1 đã qua cổng shadow); chọn ngưỡng trên tập huấn luyện (evaluate in gợi ý)
+python tools/nn/export_assist.py --dataset tools/nn/out/real/dataset.jsonl --manifest tools/nn/out/real/manifest.json --meta tools/nn/out/real/candidate-v1.meta.json --weights tools/nn/out/real/candidate-v1.json --threshold 0.93 --out tools/nn/out/real/candidate-v1-assist.json
+```
+
+Thành công cho ra `candidate-v1-assist.json` + ba file cạnh nó. Nhúng nó vào app vẫn là một PR mã app riêng như phần
+trên (thêm vào `HANDSFREE_EMBEDDED_MODELS`), kèm buổi nghe; cổng ctest `nn_embedded_model_gate` sẽ chạy lại cả hai cổng.
+Số 0,95 / 60 là chốt tạm của điều phối (D5), owner chưa duyệt. Fixture của test (`tests/fixtures/classifier-assist-fixture-v1.json`)
+không phải model thật và không bao giờ được nhúng.
+
+**Notch được mạng boost vẫn là dữ liệu huấn luyện (D8).** Dòng `notch_set` có `author: "network"` kèm
+`nn_assist: "depth"` vẫn là notch do detector chọn (mạng chỉ đổi độ sâu bậc đầu), nên `dataset.py` giữ nó thành một
+hàng gắn `"nn_assist": true` và `manifest.json` đếm riêng ở `nn_assist_rows`; mọi dòng `author` network / llm / human
+khác vẫn bị loại (`skipped_other_author`). Vì mạng chỉ boost những ứng viên nó chấm cao, các hàng này lệch về phía "mạng
+tin": cân nhắc loại hoặc giảm trọng số chúng khi huấn luyện lại (lọc theo `nn_assist`), và đừng đọc độ chính xác của chính các hàng đó như
+bằng chứng độc lập. `tools/logstats.py` đếm chúng ở `nn_assist_placements`; `copilot.py` coi chúng là notch của detector
+nhưng không lấy độ sâu khởi điểm của chúng làm bằng chứng "chạm trần".
