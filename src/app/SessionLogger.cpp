@@ -4,9 +4,10 @@
 #include <algorithm>
 #include <utility>
 
-SessionLogger::SessionLogger (int keepFiles)
+SessionLogger::SessionLogger (int keepFiles, int maxVerdictFiles)
     : juce::Thread ("AZSessionLogger"),
-      keepFiles_ (std::max (0, keepFiles))
+      keepFiles_ (std::max (0, keepFiles)),
+      maxVerdictFiles_ (std::max (0, maxVerdictFiles))
 {
 }
 
@@ -253,6 +254,22 @@ void SessionLogger::writeLineNow (const juce::String& line)
         writeFailed_.store (true, std::memory_order_relaxed);
 }
 
+// JUCE's one-line JSON may or may not put a space after the colon; accept
+// both. Streams line by line and stops at the first hit (bounded memory).
+static bool hasVerdictEvent (const juce::File& f)
+{
+    juce::FileInputStream in (f);
+    if (! in.openedOk())
+        return false;
+    while (! in.isExhausted())
+    {
+        const auto line = in.readNextLine();
+        if (line.contains ("\"ev\":\"verdict\"") || line.contains ("\"ev\": \"verdict\""))
+            return true;
+    }
+    return false;
+}
+
 void SessionLogger::pruneOldFiles()
 {
     juce::Array<juce::File> files;
@@ -261,7 +278,11 @@ void SessionLogger::pruneOldFiles()
     std::sort (files.begin(), files.end(),
                [] (const juce::File& a, const juce::File& b) { return a.getFileName() > b.getFileName(); });
 
+    // A session holding a human verdict is the scarce data the data loop
+    // exists to collect: it does not count against keepFiles and is only
+    // dropped past kMaxVerdictFiles (oldest first).
     int kept = 0;
+    int keptVerdicts = 0;
     for (const auto& f : files)
     {
         if (f == file_)
@@ -269,6 +290,11 @@ void SessionLogger::pruneOldFiles()
         if (kept + 1 < keepFiles_)   // the current file counts as one of keepFiles
         {
             ++kept;
+            continue;
+        }
+        if (keptVerdicts < maxVerdictFiles_ && hasVerdictEvent (f))
+        {
+            ++keptVerdicts;
             continue;
         }
         f.deleteFile();

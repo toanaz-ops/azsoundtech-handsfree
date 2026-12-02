@@ -165,6 +165,72 @@ TEST (SessionLogger, KeepFilesThreePrunesToTheNewestThree)
     EXPECT_FALSE (leftNames.contains (names[1]));
 }
 
+// Red if pruning deletes a session that holds a verdict event.
+TEST (SessionLogger, PruneKeepsOldSessionsThatHoldAVerdict)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    const auto dir = freshTempDir ("prune_verdict");
+
+    juce::StringArray names;
+    for (int i = 0; i < 5; ++i)
+    {
+        SessionLogger logger (2);
+        ASSERT_TRUE (logger.start (dir, header()));
+        if (i == 0)
+            logger.log (SessionLogger::makeEvent ("verdict"));
+        names.add (logger.currentFile().getFileName());
+        logger.stop();
+        juce::Thread::sleep (2);
+    }
+
+    EXPECT_TRUE (dir.getChildFile (names[0]).existsAsFile());    // oldest, has a verdict
+    EXPECT_FALSE (dir.getChildFile (names[1]).existsAsFile());
+    EXPECT_FALSE (dir.getChildFile (names[2]).existsAsFile());
+    EXPECT_TRUE (dir.getChildFile (names[4]).existsAsFile());
+}
+
+// Red if the verdict cap is ignored: with a cap of 1, only the NEWEST verdict
+// file outside the keep window survives; the older one is dropped. Also covers
+// the spaced JSON variant of the verdict marker.
+TEST (SessionLogger, VerdictFilesBeyondTheCapAreDroppedOldestFirst)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    const auto dir = freshTempDir ("prune_verdict_cap");
+
+    juce::StringArray names;
+    for (int i = 0; i < 4; ++i)
+    {
+        SessionLogger logger (1, 1);
+        ASSERT_TRUE (logger.start (dir, header()));
+        if (i < 2)
+            logger.log (SessionLogger::makeEvent ("verdict"));
+        names.add (logger.currentFile().getFileName());
+        logger.stop();
+        juce::Thread::sleep (2);
+    }
+    // Hand-written file in the other JSON spacing, older than all of the above.
+    const auto spaced = dir.getChildFile ("session-19990101-000000-000.jsonl");
+    spaced.replaceWithText ("{\"ev\": \"verdict\"}\n");
+    { SessionLogger logger (1, 1); ASSERT_TRUE (logger.start (dir, header())); logger.stop(); }
+
+    EXPECT_FALSE (spaced.existsAsFile());                          // over the cap, oldest
+    EXPECT_FALSE (dir.getChildFile (names[0]).existsAsFile());     // over the cap
+    EXPECT_TRUE (dir.getChildFile (names[1]).existsAsFile());      // newest verdict file kept
+    EXPECT_FALSE (dir.getChildFile (names[2]).existsAsFile());     // no verdict, outside window
+}
+
+// Red if a spaced `"ev": "verdict"` line is not recognised.
+TEST (SessionLogger, SpacedVerdictMarkerIsRecognised)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    const auto dir = freshTempDir ("prune_verdict_spaced");
+    dir.createDirectory();
+    const auto spaced = dir.getChildFile ("session-19990101-000000-000.jsonl");
+    spaced.replaceWithText ("{\"ev\": \"session_start\"}\n{\"ev\": \"verdict\"}\n");
+    { SessionLogger logger (1); ASSERT_TRUE (logger.start (dir, header())); logger.stop(); }
+    EXPECT_TRUE (spaced.existsAsFile());
+}
+
 // Spec test 4. Red if an un-creatable directory throws, crashes, or leaves
 // the logger claiming to be active.
 TEST (SessionLogger, UncreatableDirectoryMakesStartFalseAndLogANoOp)
