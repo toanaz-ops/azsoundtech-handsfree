@@ -349,16 +349,17 @@ TEST (AiAction, RefusesAHumanClickBelowSuggest)
 }
 
 // The distinction L3b makes explicit: a human may apply what is SHOWN at Suggest;
-// the LLM applying by itself needs Act, which nothing can reach until lane L3c.
+// the LLM applying by itself needs Act (lane L3c unlocked it, behind the key + consent gate and the breakers).
 TEST (AiAction, RefusesSelfApplyBelowAct)
 {
     const std::vector<AiLiveNotch> live { liveNotch() };
     auto pol = policy();
     EXPECT_FALSE (check (deepenP (5, 1000.0, -12.0), live, pol, AiApplySource::HumanClick).has_value());
     EXPECT_EQ (check (deepenP (5, 1000.0, -12.0), live, pol, AiApplySource::Autonomous), AiRefusal::ModeBelowAct);
-    pol.effectiveLlmMode = AiMode::Act;   // the pure rule; kLlmAiCeiling keeps production below it
+    pol.effectiveLlmMode = AiMode::Act;
     EXPECT_FALSE (check (deepenP (5, 1000.0, -12.0), live, pol, AiApplySource::Autonomous).has_value());
-    EXPECT_EQ (kLlmAiCeiling, AiMode::Suggest) << "L3b must not unlock the LLM's own apply";
+    EXPECT_EQ (kLlmAiCeiling, AiMode::Act) << "L3c raised the LLM's ceiling; the network's stays below it (C2)";
+    EXPECT_EQ (kNetworkAiCeiling, AiMode::Shadow);
 }
 
 TEST (AiAction, RefusesAnUnknownNid)
@@ -518,11 +519,11 @@ TEST (AiAction, RefusesTheThirdReleaseOfOneTurn)
 
 TEST (AiAction, RefusalAndDecisionNamesCoverEveryEnumerator)
 {
-    ASSERT_EQ ((int) AiRefusal::HoldAlreadyActive, 19);   // the LAST: extend the loop when adding one
+    ASSERT_EQ ((int) AiRefusal::NotchHoldBudgetSpent, 26);     // the LAST (lane L3c): extend the loop when adding one
     ASSERT_EQ ((int) AiDecision::UndoRefused, 8);          // the LAST
     ASSERT_EQ ((int) Status::HoldAlreadyActive, 15);       // the LAST
     std::set<std::string> names;
-    for (int i = 0; i <= 19; ++i)
+    for (int i = 0; i <= 26; ++i)
         EXPECT_TRUE (names.insert (aiRefusalName ((AiRefusal) i)).second) << i;
     EXPECT_TRUE (names.count ("notch_releasing") && names.count ("hold_already_active"));
     std::set<std::string> decisions;
@@ -864,7 +865,7 @@ TEST (SupervisorApply, AHumanClickAppliesAShownDeepenAndRecordsIt)
     (void) s.rig.drain();
     s.rig.events.clear();
 
-    const auto out = s.sup->applyShownProposal (id, AiApplySource::HumanClick);
+    const auto out = s.sup->applyShownProposal (id);
     ASSERT_TRUE (out.applied) << (out.refusal ? aiRefusalName (*out.refusal) : "controller refused");
     EXPECT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -12.0);
     EXPECT_TRUE (s.sup->proposals().empty()) << "an applied proposal leaves the book";
@@ -890,9 +891,9 @@ TEST (SupervisorApply, RefusalsAreLoggedAndMoveNothing)
     const auto nid = s.rig.place (0, 1000.0, -6.0);
     (void) s.rig.drain();
 
-    // Autonomous: the LLM may not apply by itself below Act (the ceiling is Suggest).
+    // Autonomous: the LLM may not apply by itself below Act (this rig runs at Suggest).
     auto id = s.show (deepenP (nid, 1000.0, -12.0));
-    auto out = s.sup->applyShownProposal (id, AiApplySource::Autonomous);
+    auto out = s.sup->applyAutonomousForTest (id);
     EXPECT_FALSE (out.applied);
     EXPECT_EQ (out.refusal, AiRefusal::ModeBelowAct);
     EXPECT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -6.0);
@@ -900,20 +901,20 @@ TEST (SupervisorApply, RefusalsAreLoggedAndMoveNothing)
 
     // Wrong engine mode.
     s.engineMode = AiEngineMode::Bypass;
-    EXPECT_EQ (s.sup->applyShownProposal (id, AiApplySource::HumanClick).refusal, AiRefusal::EngineNotAuto);
+    EXPECT_EQ (s.sup->applyShownProposal (id).refusal, AiRefusal::EngineNotAuto);
     s.engineMode = AiEngineMode::Soundcheck;
-    EXPECT_EQ (s.sup->applyShownProposal (id, AiApplySource::HumanClick).refusal, AiRefusal::EngineNotAuto);
+    EXPECT_EQ (s.sup->applyShownProposal (id).refusal, AiRefusal::EngineNotAuto);
     s.engineMode = AiEngineMode::Auto;
     s.measuring = true;
-    EXPECT_EQ (s.sup->applyShownProposal (id, AiApplySource::HumanClick).refusal, AiRefusal::Measuring);
+    EXPECT_EQ (s.sup->applyShownProposal (id).refusal, AiRefusal::Measuring);
     s.measuring = false;
 
     // An id that is not on the book.
-    EXPECT_FALSE (s.sup->applyShownProposal (9999, AiApplySource::HumanClick).applied);
+    EXPECT_FALSE (s.sup->applyShownProposal (9999).applied);
 
     // A world-changing event after the proposal was accepted.
     s.sup->invalidate();
-    EXPECT_EQ (s.sup->applyShownProposal (id, AiApplySource::HumanClick).refusal, AiRefusal::StaleGeneration);
+    EXPECT_EQ (s.sup->applyShownProposal (id).refusal, AiRefusal::StaleGeneration);
 
     s.rig.flush();
     EXPECT_TRUE (s.rig.drain().empty());
@@ -937,7 +938,7 @@ TEST (SupervisorApply, TheControllerHasTheLastWord)
     s.rig.flush();
     (void) s.rig.drain();
 
-    const auto out = s.sup->applyShownProposal (id, AiApplySource::HumanClick);
+    const auto out = s.sup->applyShownProposal (id);
     EXPECT_FALSE (out.applied);
     ASSERT_TRUE (out.controllerStatus.has_value());
     EXPECT_EQ (*out.controllerStatus, Status::NotDeeper);
@@ -957,25 +958,25 @@ TEST (SupervisorApply, ReleaseRateLimitsAreEnforcedAcrossTheApp)
     const auto ib = s.show (releaseP (b, 2000.0));
     const auto ic = s.show (releaseP (c, 3000.0));
 
-    ASSERT_TRUE (s.sup->applyShownProposal (ia, AiApplySource::HumanClick).applied);
+    ASSERT_TRUE (s.sup->applyShownProposal (ia).applied);
     // One AI release in flight per slot.
     s.rig.pump (s.rig.noise.hop());               // the snapshot now shows the running release
-    EXPECT_EQ (s.sup->applyShownProposal (ib, AiApplySource::HumanClick).refusal, AiRefusal::ReleaseRunning);
+    EXPECT_EQ (s.sup->applyShownProposal (ib).refusal, AiRefusal::ReleaseRunning);
 
     s.rig.pumpQuiet (15000.0);                    // -6: waits one step, then clears
     ASSERT_FALSE (s.rig.controller.activeForTest (0, 0));
     s.supMs += 60 * 1000;                         // 60 s later: too soon
-    EXPECT_EQ (s.sup->applyShownProposal (ib, AiApplySource::HumanClick).refusal, AiRefusal::ReleaseTooSoon);
+    EXPECT_EQ (s.sup->applyShownProposal (ib).refusal, AiRefusal::ReleaseTooSoon);
     s.supMs += 61 * 1000;                         // 121 s after the first
     s.rig.pump (s.rig.noise.hop());               // a fresh snapshot
-    ASSERT_TRUE (s.sup->applyShownProposal (ib, AiApplySource::HumanClick).applied);
+    ASSERT_TRUE (s.sup->applyShownProposal (ib).applied);
 
     s.rig.pumpQuiet (15000.0);
     ASSERT_FALSE (s.rig.controller.activeForTest (0, 1));
     s.supMs += 121 * 1000;
     s.rig.pump (s.rig.noise.hop());
     // The third release of the same call.
-    EXPECT_EQ (s.sup->applyShownProposal (ic, AiApplySource::HumanClick).refusal, AiRefusal::TooManyReleasesInTurn);
+    EXPECT_EQ (s.sup->applyShownProposal (ic).refusal, AiRefusal::TooManyReleasesInTurn);
     EXPECT_TRUE (s.rig.controller.activeForTest (0, 2));
 }
 
@@ -984,7 +985,7 @@ TEST (SupervisorApply, AnInvalidatingEventCancelsARunningReleaseButKeepsTheDepth
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -18.0);
     const auto id = s.show (releaseP (nid, 1000.0));
-    ASSERT_TRUE (s.sup->applyShownProposal (id, AiApplySource::HumanClick).applied);
+    ASSERT_TRUE (s.sup->applyShownProposal (id).applied);
     s.rig.pumpQuiet (10500.0);
     ASSERT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -12.0);
     ASSERT_TRUE (s.rig.controller.supervisorReleaseForTest (0, 0));
@@ -1005,7 +1006,7 @@ TEST (Undo, DeepenRestoresFromDb)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -6.0);
-    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)), AiApplySource::HumanClick);
+    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)));
     ASSERT_TRUE (applied.applied);
     s.rig.pump (s.rig.noise.hop());
     ASSERT_DOUBLE_EQ (s.rig.controller.deepestDbForTest (0, 0), -12.0);
@@ -1037,7 +1038,7 @@ TEST (Undo, DeepenSupersededWhenDepthChanged)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -6.0);
-    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)), AiApplySource::HumanClick);
+    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)));
     ASSERT_TRUE (applied.applied);
     (void) s.rig.drain();
 
@@ -1059,7 +1060,7 @@ TEST (Undo, DeepenSupersededWhenTheDepthCameBackByAnotherRoute)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -6.0);
-    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)), AiApplySource::HumanClick);
+    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)));
     ASSERT_TRUE (applied.applied);
     ASSERT_TRUE (s.rig.controller.retuneForTest (0, 0, -18.0, NotchController::RetuneReason::Deepen));
     ASSERT_TRUE (s.rig.controller.retuneForTest (0, 0, -12.0, NotchController::RetuneReason::Release));
@@ -1074,7 +1075,7 @@ TEST (Undo, SupersededWhenTheNotchIsGone)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -6.0);
-    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)), AiApplySource::HumanClick);
+    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)));
     ASSERT_TRUE (applied.applied);
     s.rig.controller.clearAll();   // CLEAR ALL
     s.rig.flush();
@@ -1085,7 +1086,7 @@ TEST (Undo, HoldCancels)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -12.0);
-    const auto applied = s.sup->applyShownProposal (s.show (holdP (nid, 1000.0, 300)), AiApplySource::HumanClick);
+    const auto applied = s.sup->applyShownProposal (s.show (holdP (nid, 1000.0, 300)));
     ASSERT_TRUE (applied.applied);
     EXPECT_GT (s.rig.controller.aiHoldUntilLiveMsForTest (0, 0), 0.0);
     s.rig.pumpQuiet (5000.0);
@@ -1102,7 +1103,7 @@ TEST (Undo, ReleaseInProgressRestores)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -18.0);
-    const auto applied = s.sup->applyShownProposal (s.show (releaseP (nid, 1000.0)), AiApplySource::HumanClick);
+    const auto applied = s.sup->applyShownProposal (s.show (releaseP (nid, 1000.0)));
     ASSERT_TRUE (applied.applied);
     s.rig.pumpQuiet (10500.0);
     ASSERT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -12.0);
@@ -1129,7 +1130,7 @@ TEST (Undo, ReleaseUndoNeverGoesPastTheLiveCeiling)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -18.0);
-    const auto applied = s.sup->applyShownProposal (s.show (releaseP (nid, 1000.0)), AiApplySource::HumanClick);
+    const auto applied = s.sup->applyShownProposal (s.show (releaseP (nid, 1000.0)));
     ASSERT_TRUE (applied.applied);
     s.rig.pumpQuiet (10500.0);
     ASSERT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -12.0);
@@ -1142,7 +1143,7 @@ TEST (Undo, CompletedReleaseIsNotUndoable)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -12.0);
-    const auto applied = s.sup->applyShownProposal (s.show (releaseP (nid, 1000.0)), AiApplySource::HumanClick);
+    const auto applied = s.sup->applyShownProposal (s.show (releaseP (nid, 1000.0)));
     ASSERT_TRUE (applied.applied);
     s.rig.pumpQuiet (30000.0);
     ASSERT_FALSE (s.rig.controller.activeForTest (0, 0));
@@ -1165,10 +1166,10 @@ TEST (Undo, AllRunsInReverse)
     SupRig s;
     const auto a = s.rig.place (0, 1000.0, -6.0);
     const auto b = s.rig.place (1, 2000.0, -12.0);
-    const auto e1 = s.sup->applyShownProposal (s.show (deepenP (a, 1000.0, -12.0)), AiApplySource::HumanClick);
-    const auto e2 = s.sup->applyShownProposal (s.show (holdP (b, 2000.0)), AiApplySource::HumanClick);
+    const auto e1 = s.sup->applyShownProposal (s.show (deepenP (a, 1000.0, -12.0)));
+    const auto e2 = s.sup->applyShownProposal (s.show (holdP (b, 2000.0)));
     s.rig.pump (s.rig.noise.hop());
-    const auto e3 = s.sup->applyShownProposal (s.show (deepenP (a, 1000.0, -18.0)), AiApplySource::HumanClick);
+    const auto e3 = s.sup->applyShownProposal (s.show (deepenP (a, 1000.0, -18.0)));
     ASSERT_TRUE (e1.applied && e2.applied && e3.applied);
     ASSERT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -18.0);
     s.logs.clear();
@@ -1194,7 +1195,7 @@ TEST (Undo, WhileTheBinRingsIsAllowedAndReportsIt)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -6.0);
-    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)), AiApplySource::HumanClick);
+    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)));
     ASSERT_TRUE (applied.applied);
     s.rig.controller.setRingRiskOverrideForTest (std::make_pair (true, 0.6f));
     const auto out = s.sup->undoAiEntry (applied.entryId);
@@ -1386,7 +1387,7 @@ TEST (AiMode, SuggestNeverAppliesOnItsOwnAndAnExplicitApplyDoes)
     EXPECT_TRUE (s.sup->aiLedger().empty());
 
     // The negative control: the same rig, one explicit apply, and the stream DOES change.
-    ASSERT_TRUE (s.sup->applyShownProposal (s.shown[0].id, AiApplySource::HumanClick).applied);
+    ASSERT_TRUE (s.sup->applyShownProposal (s.shown[0].id).applied);
     s.rig.flush();
     EXPECT_FALSE (s.rig.drain().empty());
     EXPECT_FALSE (snapshotOf() == before);
@@ -1461,7 +1462,7 @@ TEST (Undo, AReleaseUndoGivesBackOneRungAtATime)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -24.0);
-    const auto applied = s.sup->applyShownProposal (s.show (releaseP (nid, 1000.0)), AiApplySource::HumanClick);
+    const auto applied = s.sup->applyShownProposal (s.show (releaseP (nid, 1000.0)));
     ASSERT_TRUE (applied.applied);
     s.rig.pumpQuiet (20500.0);
     ASSERT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -12.0) << "setup: two rungs climbed";
@@ -1475,10 +1476,10 @@ TEST (Undo, AnOlderEntryWaitsForTheNewerOneOnTheSameNotch)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -6.0);
-    const auto a = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)), AiApplySource::HumanClick);
+    const auto a = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)));
     s.rig.pump (s.rig.noise.hop());
     s.forget();
-    const auto b = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -18.0)), AiApplySource::HumanClick);
+    const auto b = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -18.0)));
     ASSERT_TRUE (a.applied && b.applied);
     ASSERT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -18.0);
     s.logs.clear();
@@ -1510,10 +1511,10 @@ TEST (Undo, UndoAllStillTakesBothBackToTheOriginalDepth)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -6.0);
-    const auto a = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)), AiApplySource::HumanClick);
+    const auto a = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)));
     s.rig.pump (s.rig.noise.hop());
     s.forget();
-    const auto b = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -18.0)), AiApplySource::HumanClick);
+    const auto b = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -18.0)));
     ASSERT_TRUE (a.applied && b.applied);
     EXPECT_EQ (s.sup->undoAllAi(), 2);
     EXPECT_DOUBLE_EQ (s.rig.controller.depthDbForTest (0, 0), -6.0);
@@ -1525,7 +1526,7 @@ TEST (Undo, IsRefusedWhileLaneMMeasuresOrTheEngineIsInSoundcheckButNotInBypass)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -6.0);
-    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)), AiApplySource::HumanClick);
+    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)));
     ASSERT_TRUE (applied.applied);
     s.rig.pump (s.rig.noise.hop());
     (void) s.rig.drain();
@@ -1564,7 +1565,7 @@ TEST (SupervisorApply, AFailedUndoIsLoggedAsUndoRefusedNotAsARefusedApply)
 {
     SupRig s;
     const auto nid = s.rig.place (0, 1000.0, -6.0);
-    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)), AiApplySource::HumanClick);
+    const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)));
     ASSERT_TRUE (applied.applied);
     ASSERT_TRUE (s.rig.controller.retuneForTest (0, 0, -18.0, NotchController::RetuneReason::Deepen));
     s.rig.flush();
@@ -1584,7 +1585,7 @@ TEST (SupervisorApply, EveryLedgerDemotionWritesALogLineWithItsEntry)
     {
         SupRig s;
         const auto nid = s.rig.place (0, 1000.0, -18.0);
-        const auto applied = s.sup->applyShownProposal (s.show (releaseP (nid, 1000.0)), AiApplySource::HumanClick);
+        const auto applied = s.sup->applyShownProposal (s.show (releaseP (nid, 1000.0)));
         ASSERT_TRUE (applied.applied);
         s.rig.pumpQuiet (10500.0);
         s.logs.clear();
@@ -1599,7 +1600,7 @@ TEST (SupervisorApply, EveryLedgerDemotionWritesALogLineWithItsEntry)
     {
         SupRig s;
         const auto nid = s.rig.place (0, 1000.0, -6.0);
-        const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)), AiApplySource::HumanClick);
+        const auto applied = s.sup->applyShownProposal (s.show (deepenP (nid, 1000.0, -12.0)));
         ASSERT_TRUE (applied.applied);
         ASSERT_TRUE (s.rig.controller.retuneForTest (0, 0, -18.0, NotchController::RetuneReason::Deepen));
         s.rig.flush();
@@ -1619,7 +1620,7 @@ TEST (SupervisorApply, EveryLedgerDemotionWritesALogLineWithItsEntry)
     {
         SupRig s;
         const auto nid = s.rig.place (0, 1000.0, -24.0);
-        const auto applied = s.sup->applyShownProposal (s.show (releaseP (nid, 1000.0)), AiApplySource::HumanClick);
+        const auto applied = s.sup->applyShownProposal (s.show (releaseP (nid, 1000.0)));
         ASSERT_TRUE (applied.applied);
         s.rig.pumpQuiet (10500.0);
         s.rig.controller.setRingRiskOverrideForTest (
@@ -1952,8 +1953,7 @@ TEST (SupervisorApply, LiveTapPropertyTestKeepsEveryRule)
                 if (pr.found && rnd (4) != 0)
                     target = NotchController::nextDeeperRungDb (pr.depthDb, r.controller.ceilingDbForTest (0, pickN.idx));
                 s.forget();
-                const auto out = s.sup->applyShownProposal (s.show (deepenP (pickN.nid, pickN.hz, target), ++generation),
-                                                            AiApplySource::HumanClick);
+                const auto out = s.sup->applyShownProposal (s.show (deepenP (pickN.nid, pickN.hz, target), ++generation));
                 if (out.applied)
                     ++acceptDeepen;
                 if (t + 1 < times)
@@ -1967,8 +1967,7 @@ TEST (SupervisorApply, LiveTapPropertyTestKeepsEveryRule)
         else if (op < 60 && haveNotch)     // hold
         {
             s.forget();
-            const auto out = s.sup->applyShownProposal (s.show (holdP (pickN.nid, pickN.hz, 30 + rnd (200)), ++generation),
-                                                        AiApplySource::HumanClick);
+            const auto out = s.sup->applyShownProposal (s.show (holdP (pickN.nid, pickN.hz, 30 + rnd (200)), ++generation));
             if (out.applied)
                 ++acceptHold;
         }
@@ -1976,8 +1975,7 @@ TEST (SupervisorApply, LiveTapPropertyTestKeepsEveryRule)
         {
             s.supMs += 125 * 1000;
             s.forget();
-            const auto out = s.sup->applyShownProposal (s.show (releaseP (pickN.nid, pickN.hz), ++generation),
-                                                        AiApplySource::HumanClick);
+            const auto out = s.sup->applyShownProposal (s.show (releaseP (pickN.nid, pickN.hz), ++generation));
             if (out.applied)
             {
                 ++acceptRelease;

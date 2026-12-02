@@ -42,6 +42,7 @@ Index các bài học/quyết định của dự án. Mỗi note: `memory/<topic
 - [Lane C2 K1 network assist](ai-drive-lane-c2-2026-12-02.md) — quyền `assist` nằm TRONG file mà báo cáo băm nên xuất ra file mới + đánh giá lại; test trội so Set/Clear chứ không so Retune; snapshot trễ một runOnce; fixture L3a đã có `nn_assist` nên test D8 đổi nghĩa; trí nhớ phòng mang boost (chưa sửa); `TỰ LÁI` còn khoá ⇒ K1 chưa với tới tay người.
 - [Lane L3b phần 1 apply/undo](ai-drive-lane-l3b-part1-2026-12-02.md) — `generation` tăng cả khi bắt đầu lượt gọi nên cần `epoch` riêng; nhả ở −6 qua cơ chế spec là xoá trực tiếp trá hình; mọi nhánh reinforce hạ cờ nhả; trạng thái sổ lấy từ controller không từ snapshot; hoàn tác khớp `revision` + phục hồi `deepestDb`; test cấu trúc L3a: `AiApplyLedger` là cửa duy nhất.
 - [Lane L3b part 2 GUI](ai-drive-lane-l3b-part2-2026-12-02.md) — bảng COPILOT cao 190 px ở 1440×920 và ẩn ở 1200×700: đề xuất + sổ chung một vùng danh sách; `Rectangle` rỗng + `TextLayout` = chữ rơi từng ký tự; `setNotch(Detector)` ghi `placedBy=Human`; dò mojibake U+00C3 báo nhầm `Ã`; ảnh sổ phải chụp cuối.
+- [Lane L3c LLM Act](ai-drive-lane-l3c-2026-12-02.md) — bộ đếm giới hạn sống ngoài sổ hoàn tác (sổ cắt ở 64); cầu dao mang nguyên nhân và hạ `requested_`; công tắc dùng chung nên cầu dao hạ cả mạng nơ-ron; nhảy đồng hồ supervisor chứ không phải đồng hồ sống (thang xoá notch); `openai_compatible` không cần khoá; exe sidecar cũ từ chối tệp Act.
 
 ## Conventions (tóm tắt)
 

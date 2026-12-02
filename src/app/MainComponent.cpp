@@ -481,7 +481,7 @@ MainComponent::MainComponent()
         if (! onBook)
             return;
 
-        const auto outcome = aiSupervisor_->applyShownProposal (id, AiApplySource::HumanClick);
+        const auto outcome = aiSupervisor_->applyShownProposal (id);
         if (outcome.applied)
             copilotPanel_.setNotice (gui::CopilotPanel::appliedNoticeText(), false);
         else if (outcome.refusal)
@@ -536,6 +536,7 @@ MainComponent::MainComponent()
         settings_.copilotBaseUrl  = v.baseUrl;
         settings_.copilotConsent  = v.consent;
         saveSettings();   // the same path the UI mode is saved through
+        noteCredentialsMayHaveChanged();   // lane L3c: a provider / model / consent change can make Act unusable
     };
     copilotSetupPanel_.onConsentWithdrawn = [this]
     {
@@ -562,7 +563,11 @@ MainComponent::MainComponent()
         const bool stored = credentialStore().storeKey (provider, key, baseUrl);
         key = {};
         if (stored)
+        {
             refreshCopilotKeyStatus();
+            copilotPanel_.cancelActConfirm();   // F8: a new key is a changed setup: a pending TU LAI question is withdrawn
+            noteCredentialsMayHaveChanged();   // lane L3c: TU LAI may have just become selectable
+        }
         else
             copilotSetupPanel_.setKeyStatus (false, juce::String::fromUTF8 ("Kh\xc3\xb4ng c\xe1\xba\xa5t \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c kho\xc3\xa1."));
     };
@@ -605,7 +610,7 @@ MainComponent::MainComponent()
     // slots the engine has enabled hold live notches.
     modeRail_.onClearAllConfirmed = [this]
     {
-        aiSupervisor_->invalidate();   // L3a: a call in flight described the chain CLEAR ALL is about to wipe
+        aiSupervisor_->noteWorldEvent (AiDemotion::WorldChanged);   // L3a: a call in flight described the chain CLEAR ALL is about to wipe (L3c: and ends Act)
         for (int i = 0; i < kMaxSlots; ++i)
             if (engine_.getSlotConfig (i).enabled)
                 notchControllers_[(std::size_t) i]->clearAll();
@@ -758,7 +763,7 @@ MainComponent::MainComponent()
     // DevicePanel instance; re-parenting it into the drawer changed nothing.
     devicePanel_.onBeforeRestart = [this]
     {
-        aiSupervisor_->invalidate();   // L3a: device restart makes an in-flight answer stale
+        aiSupervisor_->noteWorldEvent (AiDemotion::WorldChanged);   // L3a: device restart makes an in-flight answer stale (L3c: and ends Act)
 
         // LANE M FIRST (F15) -- the shared abort, see abortSoundcheckForRestart().
         abortSoundcheckForRestart();
@@ -1321,6 +1326,8 @@ juce::var MainComponent::notchEventToVar (const NotchController::NotchEvent& e)
         o->setProperty ("reason", retuneReasonName (e.retuneReason));
         o->setProperty ("from_db", (double) e.fromDepthDb);
         o->setProperty ("age_ms", e.ageMs);
+        if (e.aiAssist)
+            o->setProperty ("ai_assist", "reclamp");   // F3: back to a depth an AI apply earned (attribution only)
         return v;   // no score, no ctx: a retune is not a placement decision
     }
 
@@ -1358,6 +1365,8 @@ juce::var MainComponent::notchEventToVar (const NotchController::NotchEvent& e)
         o->setProperty ("nn_assist", "depth");
     else if (e.nnAssistMemory)
         o->setProperty ("nn_assist", "memory");   // depth came from a room-memory entry the network earned
+    if (e.aiAssist)
+        o->setProperty ("ai_assist", "memory");   // F3: depth came from a room-memory entry an AI apply earned
 
     if (e.ctx != nullptr)
     {
@@ -1726,15 +1735,82 @@ std::unique_ptr<AiSupervisor> MainComponent::makeAiSupervisor (std::unique_ptr<A
         saveSettings();
     };
     auto supervisor = std::make_unique<AiSupervisor> (std::move (env));
+    // Lane L3c: a circuit breaker took Act away. ONE path keeps the supervisor, the settings, the panel and the
+    // network's gate in step: the requested mode itself becomes Suggest (so the switch never says TU LAI over a
+    // supervisor that is not driving), and the saved setting follows.
+    supervisor->onModeDemoted = [this] (AiDemotion)
+    {
+        settings_.aiMode = AiMode::Suggest;
+        applyAiMode (AiMode::Suggest);
+        saveSettings();
+        refreshAiViews();
+    };
     // Lane C2: a supervisor rebuilt later (a test swaps the launcher) must keep the
     // network's real ceiling, not fall back to the shipped Shadow one.
     supervisor->setNetworkCeiling (networkAiCeiling (nnAuthority_ == CandidateClassifier::Authority::Assist));
     return supervisor;
 }
 
-// Consent withdrawn or a key deleted: the AI must stop NOW, not at the next
-// 5 s usability re-check. Cancels a call in flight, drops pending triggers and
-// forgets the cached "usable" answer so the very next tick re-reads it.
+// copilotUsable() decrypts the key. D20: read ONLY after an event that can change the answer (the setup panel's
+// provider / model / address / consent / key edits, a deleted key, a withdrawn consent) -- never on a timer, so a
+// session in Off or Shadow does no DPAPI work at all after the first read. The test seam parks the answer.
+bool MainComponent::aiUsableNow()
+{
+    if (aiUsableCheckedMs_ < 0)
+    {
+        aiUsableCached_ = copilotUsable();
+        aiUsableCheckedMs_ = 0;
+        ++aiUsableReads_;
+    }
+    return aiUsableCached_;
+}
+
+bool MainComponent::actEngineReady() const
+{
+    return engine_.getMode() == AudioEngine::Mode::Auto && soundcheckLock_ != SoundcheckLock::Measuring
+           && ! soundcheckConfirmPending_;
+}
+
+gui::CopilotPanel::ActBlock MainComponent::actBlockNow()
+{
+    using Block = gui::CopilotPanel::ActBlock;
+    const bool openai = settings_.copilotProvider == "openai_compatible";
+    if (! aiUsableNow())
+        return openai ? Block::NeedsServerAndConsent : Block::NeedsKeyAndConsent;
+    if (openai && ! isActBaseUrlAllowed (settings_.copilotBaseUrl))
+        return Block::NeedsHttps;
+    if (! actEngineReady())
+        return Block::NeedsAuto;
+    return Block::None;
+}
+
+// Lane L3c: the key / consent / provider may have changed (setup panel). Re-read now; if TU LAI is on and the
+// preconditions are gone, it ends (the same path as a withdrawn consent). The panel's segment follows.
+juce::String MainComponent::currentSetupSignature() const
+{
+    return settings_.copilotProvider + "|" + settings_.copilotModel + "|" + settings_.copilotBaseUrl;
+}
+
+void MainComponent::noteCredentialsMayHaveChanged()
+{
+    aiUsableCheckedMs_ = -1;
+    (void) aiUsableNow();
+    // D20: ANY change of provider / model / address while TU LAI is on ends it (the operator confirmed THIS setup),
+    // even when the new one is usable; a first sight of the setup is not a change.
+    const auto signature = currentSetupSignature();
+    const bool setupChanged = actSetupSignature_.isNotEmpty() && signature != actSetupSignature_;
+    actSetupSignature_ = signature;
+    if (aiSupervisor_ != nullptr && aiSupervisor_->requestedMode() == AiMode::Act
+        && (setupChanged || actBlockNow() == gui::CopilotPanel::ActBlock::NeedsKeyAndConsent
+            || actBlockNow() == gui::CopilotPanel::ActBlock::NeedsServerAndConsent
+            || actBlockNow() == gui::CopilotPanel::ActBlock::NeedsHttps))
+        aiSupervisor_->abortAndDropPending();
+    refreshAiViews();
+}
+
+// Consent withdrawn or a key deleted: the AI must stop NOW. Cancels a call in flight, drops pending triggers and
+// forgets the cached "usable" answer so the next read re-reads it. (D20: the answer is cached by EVENT, not by a
+// timer; a key removed outside the app is only seen when one of these events fires or the failure breaker trips.)
 void MainComponent::stopAiAfterCredentialChange()
 {
     aiUsableCheckedMs_ = -1;
@@ -1757,6 +1833,7 @@ void MainComponent::setAiUsableForTest (bool usable)
     // A check time far in the future keeps readAiState() from re-asking the DPAPI store.
     aiUsableCached_ = usable;
     aiUsableCheckedMs_ = std::numeric_limits<std::int64_t>::max() / 2;
+    refreshAiViews();   // the TU LAI segment follows the gate at once
 }
 
 void MainComponent::loadNetworkModel (const std::function<std::unique_ptr<CandidateClassifier> (juce::String&)>& make)
@@ -1814,6 +1891,18 @@ void MainComponent::applyAiMode (AiMode mode)
 
 void MainComponent::setAiMode (AiMode mode)
 {
+    // Lane L3c: TU LAI needs what a supervise call needs (a stored key and data-sharing consent, as copilotUsable()
+    // reads them) and a breaker that has not taken it away. The panel greys the segment, but THIS is the gate:
+    // a programmatic caller gets the same refusal, and the mode simply stays where it was.
+    // D20: also refused up front (never demote + lock) while the engine is not in AUTO, lane M measures or a soundcheck
+    // confirmation is pending: the segment is greyed there, and a programmatic caller gets the same answer.
+    if (mode == AiMode::Act && (aiSupervisor_->actLocked() || actBlockNow() != gui::CopilotPanel::ActBlock::None))
+    {
+        refreshAiViews();
+        return;
+    }
+    if (mode == AiMode::Act)   // D20: the operator confirmed THIS provider / model / address
+        actSetupSignature_ = currentSetupSignature();
     settings_.aiMode = mode;
     applyAiMode (mode);
     aiSupervisor_->setRequestedMode (mode);   // logs ai_mode, invalidates an in-flight call
@@ -1829,6 +1918,16 @@ void MainComponent::refreshAiViews()
     const auto& supervisor = *aiSupervisor_;
     const auto& proposals = supervisor.proposals();
 
+    // F8: the operator is being asked to confirm TU LAI for THIS provider / model / address; if the setup changes under
+    // the question, it is withdrawn (they would be confirming something they never saw).
+    {
+        const auto signature = currentSetupSignature();
+        if (lastSeenSetupSignature_.isNotEmpty() && signature != lastSeenSetupSignature_)
+            copilotPanel_.cancelActConfirm();
+        lastSeenSetupSignature_ = signature;
+    }
+    copilotPanel_.setNetworkCanAct (nnAuthority_ == CandidateClassifier::Authority::Assist);   // F4
+    copilotPanel_.setActState (actBlockNow(), supervisor.lastDemotion(), supervisor.actLocked());
     copilotPanel_.setAiMode (settings_.aiMode);
     // Nothing to say while idle with no proposals, and nothing while the
     // supervisor is Disabled (mode below GOI Y): the explainer already says what
@@ -1925,13 +2024,8 @@ AiStateSnapshot MainComponent::readAiState (double riskNowMs)
     out.measuring = soundcheckLock_ == SoundcheckLock::Measuring || soundcheckConfirmPending_;
 
     const auto logFile = aiLogFileOverrideForTest_ != juce::File() ? aiLogFileOverrideForTest_ : currentSessionLogFile();
-    const auto checkNowMs = (std::int64_t) juce::Time::getMillisecondCounterHiRes();
-    if (aiUsableCheckedMs_ < 0 || checkNowMs - aiUsableCheckedMs_ >= 5000)
-    {
-        aiUsableCached_ = copilotUsable();   // DPAPI decrypt: not on every tick
-        aiUsableCheckedMs_ = checkNowMs;
-    }
-    out.configured = logFile != juce::File() && logFile.existsAsFile() && aiUsableCached_;
+    const bool usable = aiUsableNow();   // DPAPI decrypt: not on every tick
+    out.configured = logFile != juce::File() && logFile.existsAsFile() && usable;
 
     out.request.executable = defaultCopilotExecutable();
     out.request.sessionLog = logFile;
@@ -2407,6 +2501,9 @@ gui::DumbInputs MainComponent::buildDumbInputs() const
     // updateMeasureEnabled's predicate, verbatim -- one condition, two consoles.
     in.measureAllowed = soundcheckLock_ == SoundcheckLock::None && ! soundcheckConfirmPending_;
 
+    // Lane L3c (D9): a read-only label while the LLM is really driving; there is no switch in Dumb mode.
+    in.aiActing = aiSupervisor_ != nullptr && aiSupervisor_->effectiveLlmMode() == AiMode::Act;
+
     using PanelMode = gui::SoundcheckPanel::Mode;
     switch (soundcheckPanel_.getMode())
     {
@@ -2464,10 +2561,16 @@ void MainComponent::requestMode (AudioEngine::Mode mode)
     // what the app is doing. The remaining time has to come from the detector's
     // getSoundcheckSecondsRemaining() (bridge design section 4), which does not
     // exist yet.
+    const auto modeBefore = engine_.getMode();
     engine_.setMode (mode);
     refreshNetworkActs();   // lane C2: BYPASS / SOUNDCHECK disarm the network at once
     modeBar_.setDisplayedMode (engine_.getMode());
-    aiSupervisor_->invalidate();   // L3a: an engine-mode change makes an in-flight answer stale
+    // L3a: an engine-mode change makes an in-flight answer stale. L3c: a REAL change also ends Act for the session
+    // (pressing the mode that is already on is not a change).
+    if (engine_.getMode() != modeBefore)
+        aiSupervisor_->noteWorldEvent (AiDemotion::EngineOrMeasuring);
+    else
+        aiSupervisor_->invalidate();
 
     {
         auto v = SessionLogger::makeEvent ("mode");
@@ -2483,6 +2586,7 @@ void MainComponent::requestMode (AudioEngine::Mode mode)
     // protect and its controller must stay silent.
     for (int i = 0; i < kMaxSlots; ++i)
         applyModeGating (i);
+    refreshAiViews();   // D20: TU LAI is selectable only in AUTO; the switch follows at once, not at the next tick
 }
 
 void MainComponent::applyModeGating (int slotIndex)
@@ -3011,9 +3115,10 @@ void MainComponent::setSoundcheckLock (const SoundcheckLock lock)
     // Lane L3b (D18): a measuring run starts -> a running AI release must not keep climbing under it, and
     // an answer in flight / a proposal on the book described a chain the run is about to move.
     if (lock == SoundcheckLock::Measuring && soundcheckLock_ != SoundcheckLock::Measuring)
-        aiSupervisor_->invalidate();
+        aiSupervisor_->noteWorldEvent (AiDemotion::EngineOrMeasuring);   // L3c: and ends Act
     soundcheckLock_ = lock;
     refreshNetworkActs();   // lane C2: lane M measuring disarms the network
+    refreshAiViews();       // D20: and TU LAI is not selectable while measuring
 
     const bool measuring = lock == SoundcheckLock::Measuring;
     // Measuring OR Pending: a run in flight, or proposals on screen waiting for
@@ -3385,7 +3490,7 @@ bool MainComponent::loadPreset (const juce::File& file)
         return false;
     }
 
-    aiSupervisor_->invalidate();   // L3a: a preset load replaces the notches an in-flight call described
+    aiSupervisor_->noteWorldEvent (AiDemotion::WorldChanged);   // L3a: a preset load replaces the notches an in-flight call described (L3c: and ends Act)
 
     // Channel counts come from the OPEN device. With no device yet the engine
     // reports zero, but the loader needs real numbers to clamp each slot's
@@ -3784,6 +3889,16 @@ void MainComponent::tickAi()
     for (const auto& p : placements)
         aiSupervisor_->notePlacement (p.slot, p.lane, p.hz, p.atMs);
     aiSupervisor_->tick();
+    // Lane L3c backstop: the key or consent went away by a route that called nothing (deleted outside the app,
+    // provider switched): Act ends here -- as soon as actBlockNow() reads a changed answer. The usability answer is
+    // cached by event (D20), so a key removed OUTSIDE the app is seen at the next event or at the 3-failure breaker.
+    if (aiSupervisor_->requestedMode() == AiMode::Act)
+    {
+        const auto block = actBlockNow();
+        if (block == gui::CopilotPanel::ActBlock::NeedsKeyAndConsent || block == gui::CopilotPanel::ActBlock::NeedsServerAndConsent
+            || block == gui::CopilotPanel::ActBlock::NeedsHttps)
+            aiSupervisor_->abortAndDropPending();
+    }
     refreshNetworkActs();   // lane C2: also catches an engine-mode change made elsewhere
     refreshAiViews();   // the pending line counts seconds; ghosts follow the live depth
 }
