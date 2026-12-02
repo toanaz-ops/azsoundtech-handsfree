@@ -262,6 +262,19 @@ public:
     AiApplyLedger::ApplyOutcome applyShownProposal (std::uint32_t proposalId,
                                                     AiApplySource source = AiApplySource::HumanClick);
     AiApplyLedger::UndoOutcome undoAiEntry (std::uint32_t entryId);
+
+    /** Would APPLY be accepted for this shown proposal right now? nullopt = yes. Read-only: it runs the
+        same validator as applyShownProposal against the live state and changes nothing. */
+    struct ApplyVerdict
+    {
+        std::uint32_t id = 0;
+        std::optional<AiRefusal> refusal;
+        bool operator== (const ApplyVerdict& o) const noexcept { return id == o.id && refusal == o.refusal; }
+    };
+    /** One verdict per proposal on the book, in book order. The live state is re-read at most every
+        kTickIntervalMs (or at once when the book, the epoch, the mode or the ledger changed); a click
+        re-validates anyway, so a verdict up to 500 ms old can only grey a button late, never apply wrongly. */
+    [[nodiscard]] std::vector<ApplyVerdict> applyVerdicts() const;
     /** "HOAN TAC HET AI": every applied entry, newest first. Returns how many were undone. */
     int undoAllAi();
     [[nodiscard]] const std::vector<AiLedgerEntry>& aiLedger() const noexcept { return ledger_.entries(); }
@@ -309,6 +322,7 @@ private:
 
     void bumpGeneration();
     void expireProposals (const AiStateSnapshot& state, std::int64_t nowMs);
+    [[nodiscard]] AiPolicyState policyFor (const AiStateSnapshot& state, const ShownProposal& proposal) const;
     void trackCeiling (const AiStateSnapshot& state, std::int64_t nowMs);
     [[nodiscard]] std::optional<AiTrigger> pickTrigger (const AiStateSnapshot& state, std::int64_t nowMs);
     void startCall (const AiStateSnapshot& state, AiTrigger trigger, std::int64_t nowMs);
@@ -327,6 +341,9 @@ private:
     int callsThisSession_ = 0;
     std::uint32_t generation_ = 0;
     std::uint32_t epoch_ = 0;                    // lane L3b: see epoch()
+    mutable std::vector<ApplyVerdict> verdictsCache_;         // lane L3b: see applyVerdicts()
+    mutable std::vector<std::uint32_t> verdictsKey_;
+    mutable std::int64_t verdictsAtMs_ = -1;
     AiApplyLedger ledger_;
     std::uint32_t nextProposalId_ = 1;
     bool shutDown_ = false;

@@ -842,6 +842,54 @@ juce::String AiSupervisor::statusText() const
 //==============================================================================
 // Lane L3b: apply and undo.
 
+AiPolicyState AiSupervisor::policyFor (const AiStateSnapshot& state, const ShownProposal& proposal) const
+{
+    AiPolicyState policy;
+    policy.engineMode = state.engineMode;
+    policy.measuring = state.measuring;
+    policy.effectiveLlmMode = effectiveLlmMode();
+    policy.currentEpoch = epoch_;
+    policy.nowMs = now();
+    policy.lastReleaseAppliedMs = ledger_.lastReleaseAppliedMs();
+    policy.releasesAppliedThisTurn = ledger_.releasesAppliedForGeneration (proposal.generation);
+    return policy;
+}
+
+std::vector<AiSupervisor::ApplyVerdict> AiSupervisor::applyVerdicts() const
+{
+    if (proposals_.empty())
+        return {};
+    const auto nowMs = now();
+
+    // What a verdict depends on besides the live state: the book, the epoch, the mode and the ledger.
+    std::vector<std::uint32_t> key { epoch_, (std::uint32_t) effectiveLlmMode(), (std::uint32_t) ledger_.entries().size(),
+                                     (std::uint32_t) shutDown_ };
+    for (const auto& p : proposals_)
+    {
+        key.push_back (p.id);
+        key.push_back (p.epoch);
+    }
+    if (verdictsAtMs_ >= 0 && nowMs - verdictsAtMs_ < kTickIntervalMs && key == verdictsKey_)
+        return verdictsCache_;
+
+    std::vector<ApplyVerdict> out;
+    out.reserve (proposals_.size());
+    const auto state = env_.readState();
+    const auto live = buildLiveNotches (state, binHzHint_, nullptr);
+    for (const auto& sp : proposals_)
+    {
+        ApplyVerdict v;
+        v.id = sp.id;
+        v.refusal = shutDown_ ? std::optional<AiRefusal> (AiRefusal::UnknownNid)
+                              : validateApply (sp.proposal, sp.epoch, live, policyFor (state, sp), AiApplySource::HumanClick);
+        out.push_back (v);
+    }
+    verdictsCache_ = out;
+    verdictsKey_ = std::move (key);
+    verdictsAtMs_ = nowMs;
+    return out;
+}
+
 AiApplyLedger::ApplyOutcome AiSupervisor::applyShownProposal (std::uint32_t proposalId, AiApplySource source)
 {
     AiApplyLedger::ApplyOutcome out;
@@ -863,14 +911,7 @@ AiApplyLedger::ApplyOutcome AiSupervisor::applyShownProposal (std::uint32_t prop
     const auto state = env_.readState();
     const auto live = buildLiveNotches (state, binHzHint_, nullptr);
 
-    AiPolicyState policy;
-    policy.engineMode = state.engineMode;
-    policy.measuring = state.measuring;
-    policy.effectiveLlmMode = effectiveLlmMode();
-    policy.currentEpoch = epoch_;
-    policy.nowMs = now();
-    policy.lastReleaseAppliedMs = ledger_.lastReleaseAppliedMs();
-    policy.releasesAppliedThisTurn = ledger_.releasesAppliedForGeneration (sp.generation);
+    const auto policy = policyFor (state, sp);
 
     out = ledger_.apply (sp.proposal, sp.id, sp.generation, sp.epoch, live, policy, source);
     if (out.applied)
