@@ -1,4 +1,8 @@
-# Ghi chú cho team test — AZ Soundtech Hands-free v1.9.0
+# Ghi chú cho team test — AZ Soundtech Hands-free v1.9.1
+
+## Bản 1.9.1 — giữ lại log có verdict: đã đóng gói
+
+**Âm thanh: y như 1.9.0 (0 dB).** App chỉ giữ một số file log gần nhất rồi xoá file cũ. Từ bản này, file `session-*.jsonl` nào có ít nhất một lần bạn bấm `GOOD` / `FALSE` sẽ **không bị xoá khi dọn log cũ** (giữ tới 200 file như vậy), nên verdict bạn bấm hôm nay vẫn còn đó khi bạn gửi log sau. Mọi thứ khác như 1.9.0 — phần `TỰ LÁI` ngay dưới vẫn áp dụng nguyên.
 
 ## Bản 1.9.0 — lane L3c (AI `TỰ LÁI`: AI tự áp dụng, không cần bấm): đã đóng gói
 
@@ -66,10 +70,13 @@ huấn luyện từ nhãn **thật** và đạt cổng độ chính xác ≥ 95 
 Không có gì mới để bạn nhìn thấy hay bấm trong lane này. Nếu một ngày một bản có model thật, ghi chú của bản đó sẽ nói
 rõ; notch do mạng đào sâu sẽ hiện chữ `N` ở cột `BY` (`N>D` nếu detector đào thêm sau đó), và nấc `TỰ LÁI` vẫn do bản L3c mở.
 
-Ngày build: 2026-12-02 (`main` `05e94ee`) · gate ctest đạt (1255 test đăng ký) · installer
-`AZSoundtech-Handsfree-Setup-1.9.0.exe`.
+Ngày build: 2026-12-02 (`main` `bd48600`) · gate ctest đạt (1258 test đăng ký) · installer
+`AZSoundtech-Handsfree-Setup-1.9.1.exe`.
 
-SHA-256 của Setup 1.9.0: **C1AABB09E22FD3E47F4C4D27BA33265A4427D43195BFDB2B534C825B20671438** · dung lượng: **42 330 356 B (40,4 MB)**.
+SHA-256 của Setup 1.9.1: **3995B4A9E5902C0EFF11F4B819443FCE70B33F767052118426CA846A1EBF3F29** · dung lượng: **42 329 199 B (40,4 MB)**.
+
+Bản 1.9.0 (build 2026-12-02, `main` `05e94ee`, gate đạt / 1255 test đăng ký, 42 330 356 B / 40,4 MB) SHA-256
+`C1AABB09E22FD3E47F4C4D27BA33265A4427D43195BFDB2B534C825B20671438`
 
 Bản 1.8.0 (build 2026-12-02, `main` `17041db`, gate đạt / 1207 test đăng ký, 42 312 202 B / 40,4 MB) SHA-256
 `D44EBAC15FA40BF2109ABC616A4C8E113AE986CB9001F7A0A67A63B06A4EEBC2`
