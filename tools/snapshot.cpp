@@ -146,6 +146,16 @@ bool writePng (const juce::Image& image, const juce::File& file)
     return png.writeImageToStream (image, stream);
 }
 
+// The COPILOT panel alone at 2x: the full-console picture is too small to judge a diacritic or a clipped button.
+bool shootCopilotZoom (MainComponent& app, const juce::File& file)
+{
+    const auto image = app.getCopilotPanelForTest().createComponentSnapshot (app.getCopilotPanelForTest().getLocalBounds(), true, 2.0f);
+    if (! writePng (image, file))
+        return false;
+    std::cout << "wrote " << file.getFullPathName() << " (" << image.getWidth() << " x " << image.getHeight() << ")" << std::endl;
+    return true;
+}
+
 bool shoot (MainComponent& app, const juce::File& file)
 {
     // The whole tree, rendered into an Image. `true` = include child
@@ -417,6 +427,10 @@ int main (int argc, char** argv)
         // RISK chip above is staged to Critical, and the validator refuses a
         // release beside a slot that is not at its lowest ring risk.
         app.setAiMode (AiMode::Suggest);
+        // Lane L3b: ÁP DỤNG is live only in AUTO (BYPASS / SOUNDCHECK refuse it, and the row would say so).
+        // Restored below, so the shots that follow are what they were.
+        const auto engineModeBefore = app.getAudioEngine().getMode();
+        app.requestMode (AudioEngine::Mode::Auto);
 
         // The proposals are about DETECTOR-origin notches (the manual ones above
         // are not the model's to touch) and are ones the validator would accept:
@@ -437,6 +451,7 @@ int main (int argc, char** argv)
             ShownProposal sp;
             sp.id = id;
             sp.generation = 1;
+            sp.epoch = app.aiSupervisor().epoch();   // accepted in the CURRENT world: ÁP DỤNG is live, as after a real call
             sp.slot = 0; sp.lane = lane; sp.index = index;
             sp.hz = (float) hz;
             sp.proposal.tool = tool;
@@ -508,6 +523,7 @@ int main (int argc, char** argv)
         // Back to console-live's frame for everything below.
         app.aiSupervisor().setAiProposalsForTest ({});
         app.setAiMode (AiMode::Shadow);
+        app.requestMode (engineModeBefore);
         controller->clearNotch (0, 6);
         controller->clearNotch (0, 7);
         controller->clearNotch (1, 8);
@@ -844,5 +860,151 @@ int main (int argc, char** argv)
                  "(presets/Music.json) -- the off-list ceiling render"
               << std::endl;
 
-    return shoot (app, outDir.getChildFile ("console-preset-music.png")) ? 0 : 1;
+    if (! shoot (app, outDir.getChildFile ("console-preset-music.png")))
+        return 1;
+
+    //--------------------------------------------------------------------
+    // LANE L3b: APPLY and the undo ledger. LAST on purpose: the ledger has no "clear", so
+    // everything that follows it would carry its tab.
+    //
+    // What is REAL here: the two entries of the ledger. Two detector-placed notches are
+    // deepened through AiSupervisor::applyShownProposal (the production door, the same call the
+    // ÁP DỤNG button makes) and one of them is taken back through undoAiEntry, so the ledger
+    // rows, the "D>A" / "D>H" cells in the BY column, the A pip on the chart and the restored
+    // depth all come out of the production path. What is STAGED: the proposals on the list
+    // (setAiProposalsForTest, no model is asked) -- but the enabled one must be accepted by
+    // the production validator (applyVerdicts), and the greyed one is the stale proposal a
+    // BYPASS round trip leaves behind (same validator, an older epoch).
+    {
+        for (int i = 0; i < kMaxSlots; ++i)
+            if (auto* c = app.getNotchControllerForTest (i))
+                c->setNotchDefaults (30.0, -24.0);   // back from the Music preset's -10: the ladder needs headroom
+        app.requestMode (AudioEngine::Mode::Auto);   // the verdict reads the engine mode; AUTO is the supervised one
+        app.setAiMode (AiMode::Suggest);
+
+        controller->setNotchAuthoredForTest (0, 6, 3150.0, 30.0,  -9.0, Author::Detector);
+        controller->setNotchAuthoredForTest (0, 7,  780.0, 30.0, -12.0, Author::Detector);
+        controller->setNotchAuthoredForTest (1, 8, 5200.0, 30.0, -12.0, Author::Detector);
+        controller->setNotchAuthoredForTest (0, 9, 1500.0, 30.0,  -9.0, Author::Detector);
+
+        const auto settle = [&]
+        {
+            pump (tapL, tapR, *controller, 2, hop);
+            app.getSpectrumViewForTest().refreshFromSnapshot();
+            app.getNotchListPanelForTest().refreshFromSnapshot();
+            app.resized();
+        };
+        settle();
+
+        const auto localNidAt = [&] (int lane, int index) -> std::uint32_t
+        {
+            auto snap = std::make_unique<NotchController::SnapshotBuffer>();
+            controller->copySnapshot (*snap);
+            for (std::uint32_t i = 0; i < snap->notchCount; ++i)
+                if (snap->notches[i].channel == lane && snap->notches[i].index == index)
+                    return snap->notches[i].nid;
+            return 0;
+        };
+        // The depth a notch stands at NOW (the live detector may already have moved a notch on the programme).
+        const auto depthAt = [&] (int lane, int index) -> double
+        {
+            auto snap = std::make_unique<NotchController::SnapshotBuffer>();
+            controller->copySnapshot (*snap);
+            for (std::uint32_t i = 0; i < snap->notchCount; ++i)
+                if (snap->notches[i].channel == lane && snap->notches[i].index == index)
+                    return snap->notches[i].depthDB;
+            return 0.0;
+        };
+        const auto ceilingDb = controller->getNotchDepthDb();
+        const auto makeProposal = [&] (std::uint32_t id, int lane, int index, double hz, double /*staged depth*/,
+                                       AiProposal::Tool tool, AiProposal::Reason reason, int holdSeconds)
+        {
+            ShownProposal sp;
+            sp.id = id;
+            sp.generation = 1;
+            sp.epoch = app.aiSupervisor().epoch();
+            sp.slot = 0; sp.lane = lane; sp.index = index;
+            sp.hz = (float) hz;
+            sp.proposal.tool = tool;
+            sp.proposal.nid = AiSupervisor::globalNid (0, localNidAt (lane, index));
+            sp.proposal.expectHz = (float) hz;
+            sp.proposal.targetDb = tool == AiProposal::Tool::Deepen
+                                       ? (float) NotchController::nextDeeperRungDb (depthAt (lane, index), ceilingDb) : 0.0f;
+            sp.proposal.holdSeconds = holdSeconds;
+            sp.proposal.reason = reason;
+            return sp;
+        };
+        using Tool = AiProposal::Tool;
+        using Reason = AiProposal::Reason;
+
+        // 1. two REAL applies through the production door, then one REAL undo.
+        app.aiSupervisor().setAiProposalsForTest ({ makeProposal (1, 0, 6, 3150.0,  -9.0, Tool::Deepen, Reason::RecurringAtFrequency, 0),
+                                                    makeProposal (2, 0, 7,  780.0, -12.0, Tool::Deepen, Reason::StillRingingAtDepth, 0) });
+        const auto first = app.aiSupervisor().applyShownProposal (1);
+        settle();
+        const auto second = app.aiSupervisor().applyShownProposal (2);
+        settle();
+        if (! first.applied || ! second.applied)
+        {
+            std::cerr << "snapshot: the staged APPLY was refused (refusal "
+                      << (first.refusal ? aiRefusalName (*first.refusal) : "-") << " / "
+                      << (second.refusal ? aiRefusalName (*second.refusal) : "-") << ")" << std::endl;
+            return 1;
+        }
+        if (! app.aiSupervisor().undoAiEntry (second.entryId).undone)
+        {
+            std::cerr << "snapshot: the staged UNDO was refused" << std::endl;
+            return 1;
+        }
+        settle();
+
+        // 2. the list: one proposal the validator accepts NOW, and the stale one it refuses.
+        auto fresh = makeProposal (3, 1, 8, 5200.0, -12.0, Tool::Deepen, Reason::RecurringAtFrequency, 0);
+        auto stale = makeProposal (4, 0, 9, 1500.0,  -9.0, Tool::Hold, Reason::ShowInProgress, 120);
+        app.aiSupervisor().setAiProposalsForTest ({ fresh, stale });
+        auto verdicts = app.aiSupervisor().applyVerdicts();
+        if (verdicts.size() != 2 || verdicts[0].refusal || verdicts[1].refusal)
+        {
+            std::cerr << "snapshot: the staged proposals are not both acceptable to the production validator:";
+            for (const auto& v : verdicts)
+                std::cerr << " [" << v.id << " " << (v.refusal ? aiRefusalName (*v.refusal) : "ok") << "]";
+            std::cerr << std::endl;
+            return 1;
+        }
+        stale.epoch = fresh.epoch - 1;   // the proposal a BYPASS round trip left behind: same validator, older world
+        app.aiSupervisor().setAiProposalsForTest ({ fresh, stale });
+        verdicts = app.aiSupervisor().applyVerdicts();
+        if (verdicts.size() != 2 || verdicts[0].refusal || ! verdicts[1].refusal
+            || *verdicts[1].refusal != AiRefusal::StaleGeneration)
+        {
+            std::cerr << "snapshot: the stale proposal is not refused as stale" << std::endl;
+            return 1;
+        }
+        app.resized();
+        std::cout << "console-ai-apply: mode GOI Y; ledger = 2 REAL entries (one applied, one applied then undone) made through "
+                     "applyShownProposal / undoAiEntry; the list is STAGED (one proposal the validator accepts, one stale). "
+                     "No model was asked." << std::endl;
+        if (! shoot (app, outDir.getChildFile ("console-ai-apply.png"))
+            || ! shootCopilotZoom (app, outDir.getChildFile ("console-ai-apply-zoom.png")))
+            return 1;
+
+        // The ledger tab of the same frame (the panel is too short for both lists at once).
+        auto& tabs = app.getCopilotPanelForTest().getListTabsForTest();
+        tabs.getSegmentForTest (1).setToggleState (true, juce::dontSendNotification);
+        tabs.getSegmentForTest (1).onClick();
+        app.resized();
+        if (! shoot (app, outDir.getChildFile ("console-ai-ledger.png"))
+            || ! shootCopilotZoom (app, outDir.getChildFile ("console-ai-ledger-zoom.png")))
+            return 1;
+
+        // The minimum window: the COPILOT panel is hidden there (it has been since before lane L3b).
+        app.setSize (MainComponent::kMinimumWidth, MainComponent::kMinimumHeight);
+        app.resized();
+        if (! shoot (app, outDir.getChildFile ("console-ai-apply-min.png")))
+            return 1;
+        app.setSize (width, height);
+        app.resized();
+    }
+
+    return 0;
 }
