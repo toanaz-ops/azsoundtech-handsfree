@@ -253,6 +253,13 @@ void SessionLogger::writeLineNow (const juce::String& line)
         writeFailed_.store (true, std::memory_order_relaxed);
 }
 
+// JUCE's one-line JSON may or may not put a space after the colon; accept both.
+static bool hasVerdictEvent (const juce::File& f)
+{
+    const auto text = f.loadFileAsString();
+    return text.contains ("\"ev\":\"verdict\"") || text.contains ("\"ev\": \"verdict\"");
+}
+
 void SessionLogger::pruneOldFiles()
 {
     juce::Array<juce::File> files;
@@ -275,7 +282,7 @@ void SessionLogger::pruneOldFiles()
             ++kept;
             continue;
         }
-        if (keptVerdicts < kMaxVerdictFiles && f.loadFileAsString().contains ("\"ev\":\"verdict\""))
+        if (keptVerdicts < kMaxVerdictFiles && hasVerdictEvent (f))
         {
             ++keptVerdicts;
             continue;
