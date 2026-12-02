@@ -40,6 +40,7 @@ Index các bài học/quyết định của dự án. Mỗi note: `memory/<topic
 - [Lane L3a AI drive](ai-drive-lane-l3a-2026-11-10.md) — luật mà C++ ép thì model phải được thấy (`next_rung_db`, cùng một hàm, fixture chung); hạn giờ do tiến trình con tự giữ (30 / 90 / kill 105 s); giới hạn chi tiêu trong bộ nhớ + chế độ được lưu = ngân sách nhân theo số lần mở app; rút đồng ý phải huỷ lượt đang chạy; test hợp đồng không giữ tham chiếu thì không thể đỏ; ảnh dàn dựng phải qua bộ kiểm production.
 
 - [Lane C2 K1 network assist](ai-drive-lane-c2-2026-12-02.md) — quyền `assist` nằm TRONG file mà báo cáo băm nên xuất ra file mới + đánh giá lại; test trội so Set/Clear chứ không so Retune; snapshot trễ một runOnce; fixture L3a đã có `nn_assist` nên test D8 đổi nghĩa; trí nhớ phòng mang boost (chưa sửa); `TỰ LÁI` còn khoá ⇒ K1 chưa với tới tay người.
+- [Lane L3b phần 1 apply/undo](ai-drive-lane-l3b-part1-2026-12-02.md) — `generation` tăng cả khi bắt đầu lượt gọi nên cần `epoch` riêng; nhả ở −6 qua cơ chế spec là xoá trực tiếp trá hình; mọi nhánh reinforce hạ cờ nhả; trạng thái sổ lấy từ controller không từ snapshot; hoàn tác khớp `revision` + phục hồi `deepestDb`; test cấu trúc L3a: `AiApplyLedger` là cửa duy nhất.
 
 ## Conventions (tóm tắt)
 

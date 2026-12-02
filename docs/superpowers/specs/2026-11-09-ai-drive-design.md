@@ -165,6 +165,13 @@ thêm `author`, `nid`; (C2) `nn_assist: "depth"|"persist"`. Sự kiện mới: `
 status, usage), `ai_proposal`, `ai_decision`. `tools/logstats.py`, luật của `copilot.py` và
 `tools/nn/dataset.py` chỉ đếm `author == "detector"` trừ khi nói khác (D8).
 
+**L3b (trường thêm, schema vẫn 4):** `ai_decision.decision` có thêm `applied` / `undone`; kèm `source` (`human_click`; L3c:
+`autonomous`), `entry` (số thứ tự trong sổ hoàn tác), `from_db` / `to_db` (đào sâu), `hold_s`, `state` (`applied` / `undone` /
+`superseded` / `not_undoable`), `ringing`, và `undo: true` khi một lần hoàn tác không tìm thấy gì để hoàn. Từ chối vẫn là
+`decision: "refused"` + `refusal` (tên của `AiRefusal` hoặc của `NotchController::AiApplyStatus` khi controller từ chối dưới khoá).
+`notch_retune.reason` có thêm `undo`; `notch_clear.reason` có thêm `supervisor_release`. `author` của một đề xuất AI do người bấm
+là `llm` (D16 mục 2). Các công cụ Python đọc `reason` / `author` như chuỗi tự do nên không đổi.
+
 ## 8. Pha
 
 | Pha | Nội dung | Mức thay đổi dự kiến |
