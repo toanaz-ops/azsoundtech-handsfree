@@ -54,7 +54,7 @@ if ($errors) { $errors } else { 'parse OK' }
 
 ### 2. Logic Simulation in Temp Directory
 
-Created simulation in `C:\Users\id_az\AppData\Local\Temp\sdd-c1-verify-bd8d31a1` with three test cases:
+Created simulation in `C:\Users\<user>\AppData\Local\Temp\sdd-c1-verify-bd8d31a1` with three test cases:
 
 #### Test 1: Normal case (file deletes successfully)
 ```
@@ -100,7 +100,7 @@ Temp directory cleanup successful. All test files removed except one remaining t
 
 ```
 commit c65173d (HEAD -> claude_desk/chore-infra-prune-orphans-948d0e)
-Author: ToanAZ <toanaz@gmail.com>
+Author: ToanAZ <<owner-email>>
 Date:   (current)
 
     build(installer): retry prune delete once for Drive sync lag
@@ -296,7 +296,7 @@ Write-Host "Cleanup complete" -ForegroundColor Green
 
 ```
 ===== Test Verification Script =====
-Test directory: C:\Users\id_az\AppData\Local\Temp\sdd-c1-verify-fix-258037
+Test directory: C:\Users\<user>\AppData\Local\Temp\sdd-c1-verify-fix-258037
 
 SCENARIO 1: Normal deletion (file deletes on first try)
 ---
@@ -354,7 +354,7 @@ fact), so the text below is corrected to match what actually landed.
 
 ```
 commit c5e46d9 (HEAD -> claude_desk/chore-infra-prune-orphans-948d0e)
-Author: ToanAZ <toanaz@gmail.com>
+Author: ToanAZ <<owner-email>>
 Date:   2026-09-04
 
     fix(installer): don't log 'pruned' for a file the retry still couldn't delete

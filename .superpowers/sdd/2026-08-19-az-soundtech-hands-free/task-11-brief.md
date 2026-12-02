@@ -228,7 +228,7 @@ Use a build directory of your own so you do not race other agents working in
 this repo:
 
 ```
-cmake -B "C:/Users/id_az/AppData/Local/Temp/claude/D--DEV-CAVE-EP3-PROJECT005-AZ-handsfree/2dded5f4-ffa2-42a0-b637-e29e82dd0995/scratchpad/build-task11" -G "Visual Studio 18 2026" -A x64
+cmake -B "C:/Users/<user>/AppData/Local/Temp/claude/D--DEV-CAVE-EP3-PROJECT005-AZ-handsfree/2dded5f4-ffa2-42a0-b637-e29e82dd0995/scratchpad/build-task11" -G "Visual Studio 18 2026" -A x64
 cmake --build "<that dir>" --config Release
 cd "<that dir>" && ctest -C Release --output-on-failure
 ```

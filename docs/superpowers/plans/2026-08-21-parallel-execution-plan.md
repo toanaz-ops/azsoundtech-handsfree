@@ -71,7 +71,7 @@ used one to get around a `MAX_PATH` failure during its clean build.
 
 Each lane needs its own, **outside the repo and on a short path**. MSVC's
 FileTracker fails with `FTK1011` when the path is long — this has now bitten two
-agents. `C:/Users/id_az/AppData/Local/Temp/<lane>` works.
+agents. `C:/Users/<user>/AppData/Local/Temp/<lane>` works.
 
 Also: `build-review/`, `build-task8/`, `build-task8-msvc/`, `build-verify/` are
 ~1 GB of contradictory historical state, and `build-task8-msvc/` still holds the

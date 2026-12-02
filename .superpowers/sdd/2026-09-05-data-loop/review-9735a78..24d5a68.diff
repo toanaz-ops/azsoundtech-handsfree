@@ -2943,7 +2943,7 @@ index 0000000..9c8e285
 +- [ ] **Step 1: Independent verifier** — dispatch `az-harness:verifier` (read-only tools) with the spec's §4 list and this plan; it must read the real files and re-run `ctest -C Release` itself. Any finding goes back to a fresh implementer subagent, then the verifier re-checks.
 +- [ ] **Step 2: Release** — from the worktree root: `pwsh -File installer\release-alpha.ps1` (patch bump 1.1.1 → 1.1.2; the suite gates it). Paste the tail of its output. Commit the `CMakeLists.txt` version bump: `git add CMakeLists.txt && git commit -m "chore: release 1.1.2 to alpha (lane D)"`.
 +- [ ] **Step 3: Delete `.superpowers/sdd/.gitignore` if present**, commit the SDD workspace (`.superpowers/sdd/2026-09-05-data-loop/`) with explicit paths.
-+- [ ] **Step 4: Report** — build + ctest output pasted, "0 dB level change" stated, both PNGs sent, verifier verdict quoted, release path on `Z:\My Drive\RELEASE\ALPHA TEST` named. Merge only if the owner says "merge".
++- [ ] **Step 4: Report** — build + ctest output pasted, "0 dB level change" stated, both PNGs sent, verifier verdict quoted, release path on `<release-drive>` named. Merge only if the owner says "merge".
 +
 +---
 +

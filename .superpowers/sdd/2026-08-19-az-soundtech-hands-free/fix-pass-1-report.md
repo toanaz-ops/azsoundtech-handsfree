@@ -17,9 +17,9 @@
 The brief's build directory
 (`.../2dded5f4-.../scratchpad/build-fixpass1`) is too long for MSVC's
 FileTracker on this machine (FTK1011), so per the orchestrator's instruction I
-used `C:/Users/id_az/AppData/Local/Temp/fp1`, configured with
+used `C:/Users/<user>/AppData/Local/Temp/fp1`, configured with
 `-G "Visual Studio 18 2026" -A x64`, `--config Release`. A second, fully clean
-configure at `C:/Users/id_az/AppData/Local/Temp/fp2` was used for final
+configure at `C:/Users/<user>/AppData/Local/Temp/fp2` was used for final
 verification, per the `build-verification-2026-08-21` memory note (build-dir
 evidence is evidence about a machine, not about the repo).
 

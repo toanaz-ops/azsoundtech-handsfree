@@ -30,7 +30,7 @@ CLAUDE.md's standing instruction: a finished change ships. This one is a minor v
 pwsh -File installer\release-alpha.ps1 -Part minor
 ```
 
-The script bumps the PATCH/MINOR in `CMakeLists.txt`, reconfigures, builds Release, runs `ctest` **as a gate**, packages with NSIS and copies the installer to `Z:\My Drive\RELEASE\ALPHA TEST`, then prunes the drop folder to the newest three builds. **A red suite publishes nothing and rolls the version back.** Never pass `/DPRODUCT_VERSION`: `handsfree.nsi` reads the version out of the `project(HandsFree VERSION x.y.z)` line with `!searchparse`, and a build stamped with a number the source does not carry is untraceable.
+The script bumps the PATCH/MINOR in `CMakeLists.txt`, reconfigures, builds Release, runs `ctest` **as a gate**, packages with NSIS and copies the installer to `<release-drive>`, then prunes the drop folder to the newest three builds. **A red suite publishes nothing and rolls the version back.** Never pass `/DPRODUCT_VERSION`: `handsfree.nsi` reads the version out of the `project(HandsFree VERSION x.y.z)` line with `!searchparse`, and a build stamped with a number the source does not carry is untraceable.
 
 - [ ] **Step 2: Fill in the installer's SHA-256 and size, then commit the bump**
 
@@ -48,7 +48,7 @@ The version bump **is a source change** — commit `CMakeLists.txt` or the next 
 Three things, before moving on:
 
 1. **The roadmap's lane M rows say so** (Task 11 Step 3), and every statement this lane made false is fixed. A phase still marked "mở" that shipped last week is not a stale note, it is a lie the next session will act on.
-2. **Name what the owner can run, and what they should SEE**: the installer in `Z:\My Drive\RELEASE\ALPHA TEST`, the `ĐO` button, `shots/console-soundcheck-results.png`, and `python tools/logstats.py <session>.jsonl` on a log from a real run.
+2. **Name what the owner can run, and what they should SEE**: the installer in `<release-drive>`, the `ĐO` button, `shots/console-soundcheck-results.png`, and `python tools/logstats.py <session>.jsonl` on a log from a real run.
 3. **Write the handoff for lane A now**, while the context is still here: `D:\DEV CAVE EP3\shared\handoff\handoff-<YYYYMMDD>-lane-a-afc.md`, per `D:\DEV CAVE EP3\shared\README.md`. It must state the baseline acceptance numbers, what is done vs in progress vs waiting on a human, and the known pitfalls — including, explicitly, that **lane M does NOT supply round-trip delay** (spec §4.4, §6): lane A has to measure it itself or open the deconvolution branch Q5 PA 3 describes.
 
 ---
