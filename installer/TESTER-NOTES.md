@@ -1,5 +1,31 @@
 # Ghi chú cho team test — AZ Soundtech Hands-free v1.6.0
 
+## Đang chờ bản sau — lane L3b (bạn bấm `ÁP DỤNG` đề xuất của AI, và `HOÀN TÁC`): CHƯA đóng gói
+
+> ### Việc bạn làm được ngay, bản nào cũng vậy
+> **Bấm `GOOD` hoặc `FALSE` trên các notch trong mọi buổi test** (GOOD = đúng là hú, FALSE = đặt oan) và **gửi lại các
+> file log `session-*.jsonl`** ở `%APPDATA%\AZSoundtech\HandsFree\logs\`. Cần **≥ 300 verdict từ ≥ 6 buổi** thì mới huấn luyện nổi
+> model mạng nơ-ron đáng tin. Chi tiết ở mục lane C2 bên dưới.
+
+**Âm thanh đổi ở bản này, nhưng chỉ khi bạn bấm.** Nếu không bấm `ÁP DỤNG` / `HOÀN TÁC` thì bản này nghe y như 1.6.0.
+
+**Thử thế nào** (cần khoá API của bạn đã lưu và đã bật đồng ý ở `CÀI AI`; Geek mode; để ở **AUTO**):
+1. Đặt công tắc AI ở `GỢI Ý`. Khi có sự kiện (một tần số bị đặt notch lần thứ 3 trong 10 phút, hoặc một notch chạm trần
+   30 s) AI sẽ đưa ra đề xuất; hoặc bấm `PHÂN TÍCH` rồi chờ. Dưới `COPILOT` hiện mục `ĐỀ XUẤT`.
+2. Dòng nào có nút `ÁP DỤNG` sáng thì áp dụng được; nút mờ kèm một câu nói vì sao (bình thường, đừng lo).
+3. Bấm `ÁP DỤNG` ở một đề xuất **đào sâu**: notch đó sâu thêm **đúng một bậc** (tối đa 6 dB, ví dụ −12 → −18 dB) trong
+   khoảng 10 ms, cột `BY` đổi thành `D>A`, một dòng mới hiện ở mục `ĐÃ ÁP DỤNG`.
+4. Bấm `HOÀN TÁC` ở dòng đó: notch về đúng độ sâu cũ, cột `BY` thành `D>H`. `HOÀN TÁC HẾT AI` hoàn tác tất cả.
+5. `Giữ` không đổi âm lượng (chỉ kéo dài thời gian notch sống). `Nhả` trả độ sâu **một bậc mỗi 10 s** — chỉ thử khi slot
+   không có nguy cơ hú, ở âm lượng thấp trước.
+
+**Hãy báo cho chúng tôi:** (a) có lần nào bấm `ÁP DỤNG` mà notch đổi **khác** đề xuất không; (b) có tiếng "cạch" khi áp dụng
+hoặc hoàn tác không; (c) câu giải thích của nút mờ có sai tình huống không; (d) ở cửa sổ thấp nhất bảng `COPILOT` bị ẩn
+(đã vậy từ trước) — bạn có cần nó nhỏ hơn thay vì ẩn không; (e) bất kỳ lúc nào AI "đề xuất" mà bạn thấy nguy hiểm.
+
+**Nói thẳng:** các nhà phát triển **chưa từng chạy một lượt gọi nhà cung cấp AI thật nào** — mọi kiểm thử dùng máy chủ giả.
+Bạn có thể là người đầu tiên thấy một đề xuất thật. Chưa nghe thử trên PA thật. `TỰ LÁI` (AI tự áp dụng) vẫn khoá.
+
 ## Đang chờ bản sau — lane C2 (mạng nơ-ron làm sâu độ sâu khởi điểm): CHƯA đóng gói, và khi đóng gói thì vẫn khoá
 
 **Âm thanh không đổi gì.** Bản có lane C2 chạy y như 1.6.0 ở mọi nấc của công tắc AI: mạng nơ-ron đi kèm là model

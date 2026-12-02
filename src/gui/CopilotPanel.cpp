@@ -1463,7 +1463,8 @@ void CopilotPanel::paint (juce::Graphics& g)
     }
 
     // Lane L3a: the one-line explainer under the title, in the secondary colour:
-    // quiet, not a control.
+    // quiet, not a control. Not drawn while it has no row (lane L3b: it yields to the list).
+    if (! explainerBounds_.isEmpty())
     {
         juce::AttributedString as;
         as.setJustification (juce::Justification::topLeft);

@@ -1,10 +1,11 @@
-# Lane L3b (phần 1/2) — đường áp dụng và sổ hoàn tác cho đề xuất của AI; CHƯA có nút bấm
+# Lane L3b — người bấm `ÁP DỤNG` đề xuất của AI, có sổ và nút hoàn tác
 
-> **Mức ra thay đổi dự kiến (expected level change):** bản đóng gói ở phần 1: **0 dB ở mọi ngõ ra.** Đường áp dụng
-> chỉ chạy khi `AiSupervisor::applyShownProposal` được gọi, và phần 1 không có nút nào gọi nó (nút `ÁP DỤNG` là phần 2).
-> LLM tự áp dụng (`TỰ LÁI`) vẫn bị khoá: `kLlmAiCeiling` giữ ở `Suggest`.
+> **Mức ra thay đổi dự kiến (expected level change):** **0 dB khi không ai bấm gì.** Âm thanh đổi **chỉ khi một người bấm
+> `ÁP DỤNG` hoặc `HOÀN TÁC` / `HOÀN TÁC HẾT AI`** trong bảng `COPILOT` (Geek mode), ở AUTO, lane M không đo, nấc AI
+> ≥ `GỢI Ý`. LLM tự áp dụng (`TỰ LÁI`) vẫn bị khoá: `kLlmAiCeiling` giữ ở `Suggest` (lane L3c). Mỗi cú bấm = một đề xuất,
+> tối đa một bậc, không hỏi lại vì hoàn tác được.
 >
-> Khi phần 2 nối nút (chỉ khi **người bấm**, ở AUTO, lane M không đo, chế độ AI ≥ `GỢI Ý`):
+> Khi người bấm:
 >
 > - **Đào sâu:** sâu thêm **tối đa 6 dB (một bậc)** ở **đúng một tần số của notch detector đã đặt**, dốc 10 ms (giữ trạng
 >   thái bộ lọc, không "cạch"), **không bao giờ sâu hơn trần hiện có, không bao giờ trên 0 dB**, không đổi Q.
@@ -19,6 +20,20 @@
 > Chưa nghe thử trên PA thật; chưa có lượt gọi nhà cung cấp thật nào. Hoàn tác (đào sâu → về độ sâu cũ, hold → bỏ, nhả đang
 > chạy → huỷ và về độ sâu lúc bấm) chỉ giảm độ sâu hoặc bỏ cờ. **Nhả đã xong không hoàn tác được.**
 
+## Phần 2 — bảng COPILOT
+
+- Nút `ÁP DỤNG` sáng theo bộ kiểm của app (`AiSupervisor::applyVerdicts`, chỉ đọc); khi mờ có **một câu cố định** vì sao
+  (18 lý do của `AiRefusal` + trạng thái controller, mỗi giá trị một câu, test đi qua mọi enumerator). Không bao giờ hiện
+  chữ của AI.
+- `ĐÃ ÁP DỤNG`: sổ (mới nhất trên, cuộn, tối đa 64 mục) với `HOÀN TÁC` từng mục và `HOÀN TÁC HẾT AI`; trạng thái `đang áp
+  dụng` / `đã hoàn tác` / `đã bị thay` / `không hoàn tác được`. Hoàn tác khi bin đang rung vẫn được phép (D7) và hiện câu
+  cảnh báo trên dòng trạng thái.
+- Đề xuất và sổ **chung một vùng danh sách** (công tắc ở hàng tiêu đề) vì bảng chỉ cao 190 px ở 1440×920; dòng giải thích
+  nhường chỗ khi có gì để thao tác. **Ở cửa sổ 1200×700 bảng COPILOT bị ẩn hẳn (như trước L3b).**
+- Cột `BY`: `D>A` sau `ÁP DỤNG`, `D>H` sau `HOÀN TÁC`.
+- Dòng giải thích của nấc `GỢI Ý` đổi: "Chỉ đề xuất: notch chỉ đổi khi bạn bấm ÁP DỤNG."
+- Ảnh: `console-ai-apply.png`, `console-ai-ledger.png` (+ bản phóng `-zoom`), `console-ai-apply-min.png`.
+
 ## Gì đổi trong mã
 
 - `NotchController`: `retuneNotch`, `holdNotch`, `requestRelease` (+ `undoRetune`, `cancelHold`, `cancelRelease`,
@@ -27,7 +42,9 @@
   nguy cơ hú, bin vang lại). Không thêm khoá, không cấp phát trên đường detector.
 - `AiAction`: `validateApply` (mọi lý do từ chối ở spec 5.2) và `AiApplySource { HumanClick, Autonomous }`.
 - `AiApplyLedger` (mới): áp dụng + sổ hoàn tác (`applied` / `undone` / `superseded` / `not_undoable`), `undo`, `undoAll`.
-- `AiSupervisor`: `applyShownProposal`, `undoAiEntry`, `undoAllAi`, `aiLedger()`, `epoch()`.
+- `AiSupervisor`: `applyShownProposal`, `undoAiEntry`, `undoAllAi`, `aiLedger()`, `epoch()`, `applyVerdicts()` (chỉ đọc).
+- `CopilotPanel`: `onApplyProposal` / `onUndoEntry` / `onUndoAll`, `setLedger`, `setNotice`, câu cố định (`refusalText`,
+  `controllerStatusText`, `entryStateText`, `entrySentence`); `MainComponent` nối ba cú bấm (kiểm id còn trên sổ trước).
 - Log (schema vẫn 4, chỉ thêm trường): `ai_decision` có thêm `decision` ∈ `applied` / `undone`, và `source`, `entry`, `from_db`,
   `to_db`, `hold_s`, `state`, `ringing`, `undo`; `notch_retune` có `reason: "undo"`; `notch_clear` có `reason: "supervisor_release"`.
   `tools/logstats.py`, `tools/copilot/copilot.py`, `tools/nn/dataset.py` đọc `reason` / `author` như chuỗi tự do: không đổi.
@@ -36,3 +53,6 @@
 
 `AiAction.Refuses*` (một test mỗi lý do), `SupervisorApply.*` (gồm fuzz 10 000 lệnh), `SupervisorRelease.*`, `Hold.*`, `Undo.*`,
 `AiMode.SuggestNeverAppliesOnItsOwnAndAnExplicitApplyDoes`; test trạng thái bộ lọc qua `NotchChain` (không `reset()`).
+Phần 2: `AiApplyText.*` (mọi enumerator có câu), `AiApplyPanel.*` (nút theo id, đổi thứ tự), `AiApplyConsole.*` (nút thật →
+bộ điều khiển thật: áp dụng đúng một lần, hoàn tác khôi phục độ sâu, `D>A` / `D>H`, chip D7, hoàn tác hết),
+`AiApplyLayout.*` (không chồng lấn, không cắt chữ ở mọi cỡ bảng; đo bằng font thật).
