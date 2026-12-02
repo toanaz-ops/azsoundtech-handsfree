@@ -210,8 +210,7 @@ TEST (SessionLogger, VerdictFilesBeyondTheCapAreDroppedOldestFirst)
     }
     // Hand-written file in the other JSON spacing, older than all of the above.
     const auto spaced = dir.getChildFile ("session-19990101-000000-000.jsonl");
-    spaced.replaceWithText ("{\"ev\": \"verdict\"}
-");
+    spaced.replaceWithText ("{\"ev\": \"verdict\"}\n");
     { SessionLogger logger (1, 1); ASSERT_TRUE (logger.start (dir, header())); logger.stop(); }
 
     EXPECT_FALSE (spaced.existsAsFile());                          // over the cap, oldest
@@ -227,9 +226,7 @@ TEST (SessionLogger, SpacedVerdictMarkerIsRecognised)
     const auto dir = freshTempDir ("prune_verdict_spaced");
     dir.createDirectory();
     const auto spaced = dir.getChildFile ("session-19990101-000000-000.jsonl");
-    spaced.replaceWithText ("{\"ev\": \"session_start\"}
-{\"ev\": \"verdict\"}
-");
+    spaced.replaceWithText ("{\"ev\": \"session_start\"}\n{\"ev\": \"verdict\"}\n");
     { SessionLogger logger (1); ASSERT_TRUE (logger.start (dir, header())); logger.stop(); }
     EXPECT_TRUE (spaced.existsAsFile());
 }
