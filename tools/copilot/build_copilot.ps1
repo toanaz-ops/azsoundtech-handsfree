@@ -143,6 +143,11 @@ try {
     # refuses it with exit 2; the Act https/loopback gate (F6) refuses a plain-http host off this machine with exit 3.
     # EXACT exits, never "anything but 2": a crash (Traceback, exit 1) must fail the build too.
     $actFixture = Join-Path $root 'tests\fixtures\ai-state-schema2-act.json'
+    # The fake server answers ONE POST and exits, so this gate needs its own (the finally below stops it).
+    if (-not $srv.HasExited) { $srv.Kill() }; $srv.Dispose(); $srv = [System.Diagnostics.Process]::Start($srvPsi)
+    $portTask = $srv.StandardOutput.ReadLineAsync()
+    if (-not $portTask.Wait(10000)) { Fail 'act state gate: fake server printed no port' }
+    $port = $portTask.Result.Trim()
     $r = Get-StdoutBytes $exe @($fixture, '--supervise', '--state', $actFixture, '--json',
                                 '--provider', 'openai_compatible', '--base-url', "http://127.0.0.1:$port",
                                 '--model', 'smoke', '--timeout', '30', '--deadline-s', '60') `
