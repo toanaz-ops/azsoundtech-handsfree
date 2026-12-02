@@ -1,8 +1,8 @@
-# Ghi chú cho team test — AZ Soundtech Hands-free v1.6.0
+# Ghi chú cho team test — AZ Soundtech Hands-free v1.7.0
 
-## Đang chờ bản sau — lane C2 (mạng nơ-ron làm sâu độ sâu khởi điểm): CHƯA đóng gói, và khi đóng gói thì vẫn khoá
+## Bản 1.7.0 — lane C2 (mạng nơ-ron làm sâu độ sâu khởi điểm): đã đóng gói, VẪN KHOÁ
 
-**Âm thanh không đổi gì.** Bản có lane C2 chạy y như 1.6.0 ở mọi nấc của công tắc AI: mạng nơ-ron đi kèm là model
+**Âm thanh không đổi gì.** Bản 1.7.0 chạy y như 1.6.0 ở mọi nấc của công tắc AI: mạng nơ-ron đi kèm là model
 **chưa huấn luyện** nên bị khoá ở quyền `shadow` — nó chỉ chấm điểm và ghi log, **không đào sâu notch nào**.
 Mạng chỉ được phép đào sâu (tối đa 6 dB, ở đúng tần số detector đã chọn, trong ít nhất 300 ms đầu) khi có một model
 huấn luyện từ nhãn **thật** và đạt cổng độ chính xác ≥ 95 % trên ≥ 60 ca giữ lại. Hiện chưa có nhãn thật nào, nên chưa có model đó.
@@ -16,10 +16,13 @@ huấn luyện từ nhãn **thật** và đạt cổng độ chính xác ≥ 95 
 Không có gì mới để bạn nhìn thấy hay bấm trong lane này. Nếu một ngày một bản có model thật, ghi chú của bản đó sẽ nói
 rõ; notch do mạng đào sâu sẽ hiện chữ `N` ở cột `BY` (`N>D` nếu detector đào thêm sau đó), và nấc `TỰ LÁI` vẫn do bản L3c mở.
 
-Ngày build: 2026-11-12 (`main` `758fd80`) · gate ctest đạt (1102 test đăng ký) · installer
-`AZSoundtech-Handsfree-Setup-1.6.0.exe`.
+Ngày build: 2026-12-02 (`main` `7d7a04e`) · gate ctest đạt (1129 test đăng ký) · installer
+`AZSoundtech-Handsfree-Setup-1.7.0.exe`.
 
-SHA-256 của Setup 1.6.0: **EF4DC8ECD07F2B5DC819B06D42103DB3E4526E9F7423BB445E94677A32CE5FF5** · dung lượng: **42 283 543 B (40,3 MB)**.
+SHA-256 của Setup 1.7.0: **26808746F2169EB397BB7F72F50B3C85DAC9ABADE59944B59829C335AAD38668** · dung lượng: **42 293 844 B (40,3 MB)**.
+
+Bản 1.6.0 (build 2026-11-12, `main` `758fd80`, gate đạt / 1102 test đăng ký, 42 283 543 B / 40,3 MB) SHA-256
+`EF4DC8ECD07F2B5DC819B06D42103DB3E4526E9F7423BB445E94677A32CE5FF5`
 
 Bản 1.5.1 (build 2026-11-10, `main` `aee13f0`, gate đạt / 980 test đăng ký, 42 214 075 B / 40,3 MB) SHA-256
 `93C25753C2CECFAF83EF9AFE9DD2D98CB23844A5C90FD0D435CD6C470A26CD26`
