@@ -1624,3 +1624,82 @@ TEST (LlmAct, TheLedgerSaysWhoDidIt)
     EXPECT_EQ (gui::CopilotPanel::entryActorTag (yours), juce::String::fromUTF8 ("B\xe1\xba\xa0N"));
     EXPECT_NE (gui::CopilotPanel::entryActorTag (mine), gui::CopilotPanel::entryActorTag (yours)) << "text, not colour";
 }
+
+//==============================================================================
+// The Act-mode state file: the sidecar's Python test loads the SAME fixture, so the two sides cannot drift.
+namespace
+{
+bool sameTree (const juce::var& a, const juce::var& b, juce::String& why, const juce::String& path = "$")
+{
+    const auto isNum = [] (const juce::var& v) { return v.isInt() || v.isInt64() || v.isDouble(); };
+    if (isNum (a) && isNum (b))
+    {
+        if (std::abs ((double) a - (double) b) <= 1.0e-9) return true;
+        why = path + ": " + a.toString() + " != " + b.toString();
+        return false;
+    }
+    if (a.isVoid() && b.isVoid()) return true;
+    if (a.isString() && b.isString()) { if (a.toString() == b.toString()) return true; why = path + ": " + a.toString(); return false; }
+    if (const auto* x = a.getArray())
+    {
+        const auto* y = b.getArray();
+        if (y == nullptr || x->size() != y->size()) { why = path + ": array size"; return false; }
+        for (int i = 0; i < x->size(); ++i)
+            if (! sameTree ((*x)[i], (*y)[i], why, path + "[" + juce::String (i) + "]")) return false;
+        return true;
+    }
+    if (const auto* x = a.getDynamicObject())
+    {
+        const auto* y = b.getDynamicObject();
+        if (y == nullptr || x->getProperties().size() != y->getProperties().size()) { why = path + ": key set"; return false; }
+        for (const auto& p : x->getProperties())
+        {
+            if (! y->hasProperty (p.name)) { why = path + "." + p.name.toString() + " missing"; return false; }
+            if (! sameTree (p.value, y->getProperty (p.name), why, path + "." + p.name.toString())) return false;
+        }
+        return true;
+    }
+    why = path + ": type differs";
+    return false;
+}
+} // namespace
+
+TEST (LlmAct, ProductionWriterReproducesTheActModeFixtureAndSuggestStaysUnchanged)
+{
+    const auto dir = juce::File (__FILE__).getParentDirectory().getChildFile ("fixtures");
+    const auto act = juce::JSON::parse (dir.getChildFile ("ai-state-schema2-act.json").loadFileAsString());
+    ASSERT_TRUE (act.isObject());
+
+    const auto at = [] (std::uint32_t nid, int lane, int index, double hz, double depth, double ceiling)
+    {
+        AiStateNotch n;
+        n.nid = nid; n.lane = lane; n.index = index; n.hz = (float) hz; n.q = 30.0f;
+        n.depthDb = (float) depth; n.ceilingDb = (float) ceiling; n.seenS = 42.0;
+        return n;
+    };
+    AiStateSnapshot st;
+    st.sampleRate = 48000.0;
+    st.binHz = 48000.0 / 2048.0;
+    AiStateSlot s0;
+    s0.slot = 0; s0.ringRisk = AiRingRisk::Low; s0.hasRingRiskScore = true; s0.ringRiskScore = 0.2f;
+    s0.notches = { at (1, 0, 0, 1000.0, -6.0, -18.0), at (2, 0, 1, 2000.0, -18.0, -18.0), at (3, 1, 0, 500.0, -9.5, -24.0) };
+    AiStateSlot s1;
+    s1.slot = 1; s1.ringRisk = AiRingRisk::Rising; s1.hasRingRiskScore = true; s1.ringRiskScore = 0.65f;
+    s1.notches = { at (1, 0, 0, 3000.0, -12.0, -24.0) };
+    st.slots = { s0, s1 };
+
+    AiAutonomyView view;
+    view.appliedInWindow = 3;
+    view.deepenLockedS[1] = 120;
+    view.offLimitsS[3] = 300;
+    const auto produced = juce::JSON::parse (AiSupervisor::buildStateJson (st, 7, AiMode::Act, AiTrigger::RecurringBin, &view));
+    juce::String why;
+    EXPECT_TRUE (sameTree (produced, act, why)) << why;
+    EXPECT_TRUE (sameTree (act, produced, why)) << why;
+
+    // Below Act the file is the L3b file, byte for byte, even when a view is supplied.
+    const auto suggest = AiSupervisor::buildStateJson (st, 7, AiMode::Suggest, AiTrigger::RecurringBin, &view);
+    EXPECT_EQ (suggest, AiSupervisor::buildStateJson (st, 7, AiMode::Suggest, AiTrigger::RecurringBin, nullptr));
+    EXPECT_FALSE (suggest.contains ("limits"));
+    EXPECT_FALSE (suggest.contains ("off_limits_s"));
+}

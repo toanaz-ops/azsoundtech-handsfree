@@ -807,13 +807,30 @@ def _state_enum(d: dict, key: str, allowed: tuple, what: str) -> str:
     return v
 
 
+LIMIT_KEYS = ("max_deepens_per_turn", "max_holds_per_turn", "max_releases_per_turn",
+              "max_actions_per_notch_per_turn", "max_applied_per_window", "window_s", "applied_in_window",
+              "deepen_gap_s", "min_release_gap_s", "undo_off_limits_s")
+
+
+def _validate_limits(limits: object) -> None:
+    lim = _state_keys(limits, LIMIT_KEYS, "limits")
+    for k in LIMIT_KEYS:
+        _state_int(lim, k, 0, 10 ** 6, "limits")
+
+
 def validate_state(doc: object) -> dict:
     """Strict check of the app's state file; returns it. Anything unexpected is
     a StateError: unknown or missing keys, a wrong type (a bool is not a number),
     NaN / Infinity, a value out of range, more than 16 slots or 32 notches per
     slot, a repeated slot or notch id."""
-    top = _state_keys(doc, ("schema", "generation", "ai_mode", "engine_mode", "sample_rate",
-                            "bin_hz", "trigger", "slots"), "top level")
+    top_keys = ("schema", "generation", "ai_mode", "engine_mode", "sample_rate", "bin_hz", "trigger", "slots")
+    # Lane L3c: in Act the app also writes `limits` (what its validator will refuse) and, per notch, how long
+    # the AI is locked out of deepening / of any action on it. Optional, so a Suggest-mode file is unchanged.
+    if isinstance(doc, dict) and "limits" in doc:
+        top_keys += ("limits",)
+    top = _state_keys(doc, top_keys, "top level")
+    if "limits" in top:
+        _validate_limits(top["limits"])
     if not _is_int(top["schema"]) or top["schema"] != STATE_SCHEMA:
         raise StateError(f"state: schema must be {STATE_SCHEMA}")
     _state_int(top, "generation", 0, 2 ** 53, "top level")
@@ -840,9 +857,15 @@ def validate_state(doc: object) -> dict:
         if not isinstance(notches, list) or len(notches) > SUPERVISE_MAX_NOTCHES:
             raise StateError(f"state: notches must be a list of at most {SUPERVISE_MAX_NOTCHES}")
         for n in notches:
-            n = _state_keys(n, ("nid", "lane", "index", "hz", "q", "depth_db", "ceiling_db",
-                                "next_rung_db", "origin", "placed_by", "last_changed_by", "seen_s",
-                                "hold_s", "verdict"), "a notch")
+            notch_keys = ("nid", "lane", "index", "hz", "q", "depth_db", "ceiling_db",
+                          "next_rung_db", "origin", "placed_by", "last_changed_by", "seen_s",
+                          "hold_s", "verdict")
+            if isinstance(n, dict) and ("deepen_locked_s" in n or "off_limits_s" in n):
+                notch_keys += ("deepen_locked_s", "off_limits_s")   # both or neither
+            n = _state_keys(n, notch_keys, "a notch")
+            for k in ("deepen_locked_s", "off_limits_s"):
+                if k in n:
+                    _state_int(n, k, 0, 10 ** 6, "notch")
             nid = _state_int(n, "nid", 0, 2 ** 32 - 1, "notch")
             if nid in seen_nids:
                 raise StateError("state: a notch id is repeated")
@@ -903,7 +926,19 @@ the notch: the notch itself may be much older.
 - propose_release: only for a notch you have evidence is false (a FALSE verdict in the log, or long \
 silence at that frequency with no recurrence). ONLY when the slot's ring_risk is exactly "low": \
 "rising", "critical" and "na" (unknown) are all refused.
-- At most a few proposals per turn; call no_action when nothing is needed. Finish after recording."""
+- At most a few proposals per turn; call no_action when nothing is needed. Finish after recording.
+
+When current_state.ai_mode is "act" the app APPLIES a proposal that passes its checks IMMEDIATELY, with no \
+human looking first (the operator can only take it back afterwards, and three take-backs in ten minutes \
+switch you off for the session). So record only what you would be comfortable having already happened, \
+and prefer no_action. current_state.limits lists what the app refuses whatever you ask: per turn at most \
+max_deepens_per_turn deepens, max_holds_per_turn holds and max_releases_per_turn releases, only \
+max_actions_per_notch_per_turn action on any one notch, at most max_applied_per_window applied actions in \
+window_s seconds across the whole app (applied_in_window already used), a notch deepened again only after \
+deepen_gap_s seconds, and releases min_release_gap_s seconds apart. A notch with deepen_locked_s above 0 \
+cannot be deepened for that many more seconds; a notch with off_limits_s above 0 is one the operator just \
+took an action back on: do not propose ANYTHING for it. Anything beyond a limit is shown to the operator as \
+a suggestion instead of being applied, which wastes a turn."""
 
 SUPERVISE_USER_PROMPT = ("Review the current state (current_state) and the session log with the read-only "
                          "tools, then record your proposals with the recording tools, or call no_action.")
@@ -924,7 +959,8 @@ SUPERVISE_TOOL_SPECS: dict[str, dict] = {
         "description": "The app's state right now: modes, bin width, and per slot the ring risk and "
                        "every notch (nid, hz, q, depth, ceiling, next_rung_db = the only depth propose_deepen "
                        "may target or null, origin, who placed / changed it, seen_s = seconds since the "
-                       "supervisor first observed the notch, NOT the notch's true age, hold, verdict).",
+                       "supervisor first observed the notch, NOT the notch's true age, hold, verdict; in act mode also "
+                       "`limits` and per notch deepen_locked_s / off_limits_s).",
         "parameters": _NO_ARGS},
     "propose_deepen": {
         "raw": True,
@@ -989,6 +1025,8 @@ class Supervisor:
         slot, notch = self._notches[nid]
         if notch["origin"] != "detector":
             return None, None, self._reject("not_detector_origin")
+        if notch.get("off_limits_s", 0) > 0:
+            return None, None, self._reject("notch_off_limits")   # lane L3c: the operator took an action on it back
         hz = args["expect_hz"]
         if not _is_num(hz) or abs(float(hz) - float(notch["hz"])) > float(self.state["bin_hz"]):
             return None, None, self._reject("frequency_mismatch")
@@ -1021,6 +1059,8 @@ class Supervisor:
             return self._reject("target_not_deeper")
         if float(target) < float(notch["ceiling_db"]):
             return self._reject("target_beyond_ceiling")
+        if notch.get("deepen_locked_s", 0) > 0:
+            return self._reject("deepen_locked")   # lane L3c: this notch was deepened by the AI too recently
         rung = notch["next_rung_db"]
         if rung is None or abs(float(target) - float(rung)) > RUNG_TOLERANCE_DB:
             allowed = ("none: this notch cannot be deepened" if rung is None

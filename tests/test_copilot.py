@@ -1981,6 +1981,54 @@ class SharedStateFixture(unittest.TestCase):
                         .startswith("rejected: target_beyond_ceiling"))
 
 
+ACT_STATE_FIXTURE = ROOT / "tests" / "fixtures" / "ai-state-schema2-act.json"
+
+
+class ActStateFixture(unittest.TestCase):
+    """Lane L3c: in Act the state also carries `limits` and per-notch locks. Optional, strict when present."""
+
+    def load(self):
+        return json.loads(ACT_STATE_FIXTURE.read_text(encoding="utf-8"))
+
+    def bad(self, mutate, needle):
+        st = self.load()
+        mutate(st)
+        with self.assertRaises(copilot.StateError) as cm:
+            copilot.validate_state(st)
+        self.assertIn(needle, str(cm.exception))
+
+    def test_the_act_fixture_loads(self):
+        st = copilot.load_state(ACT_STATE_FIXTURE)
+        self.assertEqual((st["ai_mode"], st["generation"]), ("act", 7))
+        self.assertEqual(st["limits"]["max_applied_per_window"], 6)
+        self.assertEqual(st["limits"]["applied_in_window"], 3)
+
+    def test_a_suggest_state_needs_no_limits(self):
+        self.assertNotIn("limits", copilot.load_state(STATE_FIXTURE))
+
+    def test_malformed_limits_are_rejected(self):
+        self.bad(lambda s: s["limits"].update(extra=1), "unknown keys")
+        self.bad(lambda s: s["limits"].pop("window_s"), "missing keys")
+        self.bad(lambda s: s["limits"].update(window_s=-1), "window_s")
+        self.bad(lambda s: s["limits"].update(applied_in_window=1.5), "applied_in_window")
+        self.bad(lambda s: s.update(limits=[]), "limits")
+
+    def test_notch_locks_come_as_a_pair_and_are_non_negative_integers(self):
+        self.bad(lambda s: s["slots"][0]["notches"][0].pop("off_limits_s"), "missing keys")
+        self.bad(lambda s: s["slots"][0]["notches"][0].pop("deepen_locked_s"), "missing keys")
+        self.bad(lambda s: s["slots"][0]["notches"][0].update(deepen_locked_s=-1), "deepen_locked_s")
+
+    def test_the_sidecar_refuses_what_the_app_would_refuse(self):
+        sup = copilot.Supervisor(copilot.load_state(ACT_STATE_FIXTURE))
+        self.assertTrue(sup.propose_deepen(deepen(nid=1, target=-12.0)).startswith("rejected: deepen_locked"))
+        self.assertTrue(sup.propose_hold({"nid": 3, "expect_hz": 500.0, "hold_s": 60,
+                                          "reason": "show_in_progress"})
+                        .startswith("rejected: notch_off_limits"))
+        self.assertEqual(sup.propose_hold({"nid": 2, "expect_hz": 2000.0, "hold_s": 60,
+                                           "reason": "show_in_progress"}), "queued")
+        self.assertEqual(sup.propose_deepen(deepen(nid=2, hz=2000.0, target=-24.0)).split(":")[0], "rejected")
+
+
 class SuperviseDeadline(CliHarness):
     """The supervise loop with a fake clock and a fake provider (no network)."""
 

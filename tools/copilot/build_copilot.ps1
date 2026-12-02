@@ -144,6 +144,15 @@ finally {
     $srv.Dispose()
 }
 
+# (a2b) lane L3c: the Act-mode state file (limits + per-notch locks). An exe built before L3c refuses it.
+$actFixture = Join-Path $root 'tests\fixtures\ai-state-schema2-act.json'
+$r = Get-StdoutBytes $exe @($fixture, '--supervise', '--state', $actFixture, '--json',
+                            '--provider', 'openai_compatible', '--base-url', 'http://127.0.0.1:9',
+                            '--model', 'smoke', '--timeout', '5', '--deadline-s', '20') `
+                     @{ HANDSFREE_COPILOT_CREDENTIALS_DIR = $out }
+if ($r.Exit -eq 2) { Fail "act state gate: the frozen exe REFUSED the Act-mode state file (stale exe?): $($utf8.GetString($r.Bytes))" }
+Write-Host 'act state gate OK: the frozen exe accepted the Act-mode state file (exit' $r.Exit 'is a provider failure, not a state refusal)'
+
 # (a3) a state file the exe must refuse: exit 2 and {"error": ...} on stdout, no model call.
 $badState = Join-Path $out 'smoke-bad-state.json'
 [System.IO.File]::WriteAllText($badState, '{"schema": 1}', $utf8)

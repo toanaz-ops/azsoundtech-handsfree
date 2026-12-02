@@ -1073,7 +1073,7 @@ TEST (AiApplyText, EveryRefusalEnumeratorHasAFixedVietnameseSentence)
         EXPECT_FALSE (text.containsChar ((juce::juce_wchar) 0xfffd));
         EXPECT_TRUE (seen.insert (text).second) << "two refusals share a sentence: " << aiRefusalName (r);
     }
-    EXPECT_EQ (refusals, 20) << "AiRefusal grew: give the new value a sentence";
+    EXPECT_EQ (refusals, 26) << "AiRefusal grew: give the new value a sentence";
 }
 
 TEST (AiApplyText, EveryControllerStatusAndEntryStateHasAFixedSentence)
@@ -1467,7 +1467,9 @@ TEST (AiApplyConsole, AClickAppliesExactlyOnceAndTheLedgerRowAppears)
     EXPECT_EQ (panel.getProposalRowCountForTest(), 1) << "the applied proposal left the list";
     ASSERT_EQ (panel.getLedgerRowCountForTest(), 1);
     const auto sentence = panel.getLedgerSentenceForTest (0);
-    EXPECT_TRUE (sentence.startsWith (u ("\xc4\x90\xc3\xa0o s\xc3\xa2u notch "))) << sentence;
+    // Lane L3c: the row names WHO did it first ("BAN" for a click, "AI" for an autonomous apply), as text.
+    const auto actor = u ("B\xe1\xba\xa0N") + " " + juce::String::charToString ((juce::juce_wchar) 0x00b7) + " ";
+    EXPECT_TRUE (sentence.startsWith (actor + u ("\xc4\x90\xc3\xa0o s\xc3\xa2u notch "))) << sentence;
     EXPECT_TRUE (sentence.endsWith (gui::CopilotPanel::entryStateText (AiEntryState::Applied))) << sentence;
     EXPECT_NE (panel.getUndoButtonForTest (0), nullptr);
     EXPECT_EQ (panel.getNoticeTextForTest(), gui::CopilotPanel::appliedNoticeText());
