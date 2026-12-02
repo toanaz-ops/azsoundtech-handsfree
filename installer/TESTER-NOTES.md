@@ -13,13 +13,12 @@
 **Âm thanh đổi ở bản này CHỈ ở `TỰ LÁI`.** Ở `TẮT` / `BÓNG` / `GỢI Ý` bản này nghe y như L3b.
 
 **Thử thế nào** (Geek mode; cần khoá API đã lưu + đồng ý ở `CÀI AI`; để ở **AUTO**):
-1. Bấm `TỰ LÁI` trên công tắc AI; đọc câu hỏi và bấm `XÁC NHẬN` (hoặc `HỦY`). Nút `TỰ LÁI` mờ nếu thiếu khoá hoặc đồng ý, kèm một dòng nói vì sao.
+1. **Bấm `AUTO` trước** (app khởi động ở BYPASS nên `TỰ LÁI` đang mờ kèm dòng "Chỉ bật TỰ LÁI khi đang ở AUTO."). Rồi bấm `TỰ LÁI`, đọc câu hỏi và bấm `XÁC NHẬN` (hoặc `HỦY`; câu hỏi nằm đó tới khi bạn trả lời). Nút mờ cũng khi thiếu khoá / đồng ý, hoặc máy chủ `http://` không phải máy này (cần `https://`); mỗi lần một dòng nói đúng thiếu gì.
 2. Khi AI đề xuất và bộ kiểm chấp nhận, notch đổi **ngay, không cần bấm**: dòng mới ở mục `ĐÃ ÁP DỤNG` mang nhãn `AI` (cú bấm của bạn mang nhãn `BẠN`),
    cột `BY` thành `D>A`. Đề xuất không qua bộ kiểm hiện như gợi ý thường kèm lý do.
 3. **Hoàn tác:** nút `HOÀN TÁC` ở dòng `AI` (hoặc `HOÀN TÁC HẾT AI`). Notch đó bị **cấm AI 10 phút**. **Ba lần hoàn tác trong 10 phút thì `TỰ LÁI` tắt về `GỢI Ý`.**
-4. Giới hạn: mỗi lượt tối đa 2 đào / 2 giữ / 2 nhả, một hành động mỗi notch; tối đa 6 hành động tự động mỗi 10 phút; một notch chỉ được đào lại sau 5 phút.
-5. Công tắc tự về `GỢI Ý` kèm một câu cố định khi: 3 lượt hỏng liên tiếp; BYPASS / SOUNDCHECK / lane M đo; mất khoá hoặc tắt đồng ý; khởi động lại thiết bị,
-   nạp preset, CLEAR ALL. Nó **không tự bật lại** cho tới khi bạn mở app lại và chọn `TỰ LÁI` lần nữa.
+4. Giới hạn: mỗi lượt tối đa 2 đào / 2 giữ / 2 nhả, một hành động mỗi notch; tối đa 6 hành động tự động mỗi 10 phút; một notch chỉ được đào lại sau 5 phút; mỗi notch chỉ được giữ 2 lần mỗi 60 phút. Các giới hạn gắn với chỗ của notch, nên xoá notch rồi để detector đặt lại đúng chỗ đó không làm mới chúng.
+5. Công tắc tự về `GỢI Ý` kèm một câu cố định. **Khoá tới khi mở app lại:** AI lỗi 3 lượt liên tiếp; bạn hoàn tác mục `AI` 3 lần trong 10 phút. **Chỉ tắt, bạn bấm bật lại được (qua xác nhận) khi điều kiện đủ lại, và không có gì tự bật lại:** máy rời AUTO hoặc lane M đo; mất khoá / tắt đồng ý / đổi nhà cung cấp, model hay địa chỉ máy chủ; khởi động lại thiết bị, nạp preset, CLEAR ALL.
 
 **Hãy báo cho chúng tôi:** (a) AI nào tự đổi notch mà bạn thấy **sai / nguy hiểm** (kèm giờ để tra log); (b) có tiếng "cạch" khi tự áp dụng không; (c) công tắc
 có tự tụt về `GỢI Ý` ngoài ý muốn không, và câu hiện ra nói gì; (d) hộp xác nhận có rõ không; (e) bạn muốn giới hạn chặt hơn hay lỏng hơn.

@@ -13,3 +13,11 @@
 - **Bẫy công cụ:** Bash heredoc có `\\x` / `\n` trong chuỗi Python làm mất backslash (mojibake, "newline in string literal"); dùng Write cho file chứa backslash, hoặc `chr(92)`.
   Heredoc dài có dấu nháy kiểu '...' lẫn trong văn bản tiếng Việt cũng làm bash báo "unexpected EOF": ghi file bằng Write.
 - Ảnh render (`console-ai-act*.png`) đọc được ở 1440 x 920: câu xác nhận nằm trong vùng giải thích, nhãn `AI` / `BẠN` là chữ. Chưa có lượt gọi nhà cung cấp thật nào.
+
+## Vòng sửa D20 (cùng ngày)
+- **Một hàm `setX` được gọi mỗi 200 ms KHÔNG được gỡ trạng thái chờ của người dùng chỉ vì nó bị gọi:** `CopilotPanel::setAiMode` gỡ câu hỏi xác nhận vô điều kiện nên TỰ LÁI không bao giờ với tới được; test mức panel đơn lẻ không bao giờ tick giữa hai cú bấm. Test đầu-cuối trên `MainComponent` thật + `timerCallback` mới bắt được.
+- **Bẫy khoá phiên:** máy KHỞI ĐỘNG ở BYPASS; "chọn TỰ LÁI khi không ở AUTO thì hạ + khoá" khoá cả phiên trong lần bấm đầu. Từ chối ngay ở cổng chọn; chỉ cầu dao phán đoán mới dính.
+- **Khoá theo nid thì notch bị xoá rồi đặt lại đúng bin có ngân sách mới**; khoá theo (slot, làn, bin ±1).
+- **Hạn chế `tick()` 500 ms:** test gọi đồng hồ giao diện nhiều lần rồi `requestManualCall` + tick phải đợi > 500 ms thật.
+- **Fuzz:** lượt gọi tự động mà test đếm là "thủ công" làm lệch bộ đếm hỏng liên tiếp; lấy `consecutiveFailuresForTest()` của chính supervisor thay vì tự đếm. Heredoc bash có dấu nháy đơn trong văn bản làm bash báo "unexpected EOF": ghi file bằng Write.
+
