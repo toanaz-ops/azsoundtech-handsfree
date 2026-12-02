@@ -9,6 +9,10 @@
     drop folder, because this is live-sound DSP and a build the team installs
     reaches a PA system.
 
+    Step 0 is a preflight that STOPS before anything is changed: dirty tree,
+    HEAD != origin/main (after a fetch), or externalsiosdk\commonsio.h
+    missing. It cannot be skipped.
+
     Order matters, and each step exists for a reason:
 
       1. Bump the PATCH in CMakeLists.txt. That line is the project's single
@@ -79,6 +83,52 @@ function Step([string]$message) {
 if (-not (Test-Path $makensis)) {
     Fail "makensis not found at $makensis. Install NSIS: winget install --id NSIS.NSIS --exact"
 }
+
+# ── 0. preflight ────────────────────────────────────────────────────────
+# Runs BEFORE the version bump so a refusal leaves the tree untouched. Returns
+# the list of problems (empty = OK) instead of exiting, so it can be exercised
+# on its own. There is deliberately no switch to skip it: a release from a
+# stale or dirty checkout, or without the ASIO SDK, reaches the testers
+# looking fine -- the suite passes, the installer builds.
+function Get-PreflightProblem([string]$RepoRoot) {
+    $problems = @()
+
+    # (a) the build must be exactly what origin/main holds.
+    $status = git -C $RepoRoot status --porcelain 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        $problems += "git status failed: $status"
+    }
+    elseif ($status) {
+        $problems += "working tree is not clean (commit, stash or remove these first):`n" + (($status | ForEach-Object { "      $_" }) -join "`n")
+    }
+
+    $fetch = git -C $RepoRoot fetch origin main 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        $problems += "git fetch origin main failed, cannot confirm HEAD is current: $fetch"
+    }
+    else {
+        $head   = (git -C $RepoRoot rev-parse HEAD).Trim()
+        $remote = (git -C $RepoRoot rev-parse origin/main).Trim()
+        if ($head -ne $remote) {
+            $problems += "HEAD ($($head.Substring(0, 7))) is not origin/main ($($remote.Substring(0, 7))). Release from an up-to-date main: git pull --ff-only"
+        }
+    }
+
+    # (b) without the SDK, CMake only warns and silently builds a no-ASIO app.
+    $asioHeader = Join-Path $RepoRoot 'external\asiosdk\common\asio.h'
+    if (-not (Test-Path -LiteralPath $asioHeader)) {
+        $problems += "external\asiosdk\common\asio.h is missing: this would build WITHOUT ASIO. Download the Steinberg ASIO SDK into external\asiosdk (never commit it)."
+    }
+
+    return $problems
+}
+
+Step "Preflight (clean tree, HEAD = origin/main, ASIO SDK present)"
+$preflight = @(Get-PreflightProblem $repo)
+if ($preflight.Count -gt 0) {
+    Fail ("preflight failed, nothing was changed:`n  - " + ($preflight -join "`n  - "))
+}
+Write-Host "    ok"
 
 # ── 1. bump ─────────────────────────────────────────────────────────────
 if ($SkipTests) { Step "Reading the version (no bump: -SkipTests)" }
