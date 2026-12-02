@@ -22,6 +22,6 @@ Cơ chế: `setNetworkActs` + bước 2b trong `placeConfirmed`, `authority`/`as
   mạng đi vào trạng thái dùng lại sau này (trí nhớ, preset, cache) phải mang nhãn nguồn, không thì công cụ ngoại tuyến
   đọc nó như bằng chứng độc lập. Cũng: export_assist không được tin sha chép từ meta — phải so với sha file thật, và
   ngưỡng chọn trên tập huấn luyện ghi vào báo cáo, không nhận từ tay người.
-- **`TỰ LÁI` vẫn khoá ở giao diện** ⇒ K1 không với tới được bằng tay cho tới L3c, dù model assist có mặt (D15 mục 6).
+- **`TỰ LÁI` vẫn khoá ở giao diện** ⇒ K1 không với tới được bằng tay cho tới L3c, dù model assist có mặt (D15 mục 6). **Cập nhật 1.9.0:** L3c đã mở `TỰ LÁI`; K1 giờ không chạy chỉ vì model nhúng còn quyền `shadow`. Bật `TỰ LÁI` khi đã có model `assist` sẽ vũ trang cả mạng, và câu xác nhận nói rõ điều đó (D21 mục 4).
 - Bash tool của phiên có thể báo "unexpected EOF" với heredoc dài chứa dấu nháy: ghi mảnh vào file bằng công cụ Write rồi
   chạy script riêng.

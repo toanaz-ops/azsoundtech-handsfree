@@ -1054,8 +1054,8 @@ dốc 10 ms giữ trạng thái bộ lọc, không đổi Q); **hold** 0 dB (30�
 rồi một bậc mỗi 10 s (−12 xoá sau 20 s, −24 xoá sau 40 s), không bao giờ vượt độ sâu notch đó đang có. **Hoàn tác** chỉ trả về
 độ sâu < 0 dB và nông hơn tối đa một bậc; hoàn tác nhả đào lại tối đa MỘT bậc mỗi lần bấm; mục cũ bị chặn khi còn mục đào sâu
 mới hơn trên cùng notch (`HOÀN TÁC HẾT AI` đi ngược chuỗi nên vẫn chạy); từ chối khi lane M đang đo / engine ở SOUNDCHECK (BYPASS
-thì được — tap vẫn nuôi detector và có người ngồi bàn); lane M bắt đầu đo gọi `invalidate()` (huỷ nhả đang leo). `LLM` vẫn bị trần `kLlmAiCeiling = Suggest`
-chặn tự áp dụng (`ModeBelowAct`) tới lane L3c.
+thì được — tap vẫn nuôi detector và có người ngồi bàn); lane M bắt đầu đo gọi `invalidate()` (huỷ nhả đang leo). Ở bản L3b (1.8.0) `LLM` còn bị trần `kLlmAiCeiling = Suggest`
+chặn tự áp dụng (`ModeBelowAct`); lane L3c (1.9.0) nâng trần lên `Act`, xem đoạn "Tự lái của LLM" bên dưới.
 
 **Giao diện (không có logic mới về âm thanh).** `AiSupervisor::applyVerdicts()` (chỉ đọc thật sự: kiểm trên trạng thái tick giám sát gần nhất đã chụp, KHÔNG gọi `readState()` —
 vì `MainComponent::readAiState` đổi `aiRiskHold_`) trả cho mỗi đề xuất "áp dụng được không / vì sao không"; `ÁP DỤNG`

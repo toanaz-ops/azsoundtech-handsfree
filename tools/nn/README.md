@@ -158,7 +158,7 @@ Spec: `docs/superpowers/specs/2026-11-09-ai-drive-design.md` §4; quyết địn
 File trọng số mang hai trường tuỳ chọn: `"authority": "shadow" | "assist"` và `"assist_threshold"` (số trong
 [0,5; 1,0]). App xem thiếu / sai chính tả / NaN / ngoài miền là `shadow`. Mạng chỉ được làm một việc: notch mà detector
 đã quyết đặt và đủ `kConfirmScore`, nếu điểm mạng ≥ `assist_threshold` thì bắt đầu ở −12 dB thay vì −6 dB (vẫn bị trần
-kẹp, không đụng Soundcheck, chỉ ở AUTO, và chỉ khi chế độ AI là `TỰ LÁI` — nấc này hiện còn khoá ở giao diện).
+kẹp, không đụng Soundcheck, chỉ ở AUTO, và chỉ khi chế độ AI là `TỰ LÁI` — nấc này mở từ 1.9.0 và phải bật + xác nhận; với model nhúng quyền `shadow` thì mạng vẫn không được vũ trang).
 
 | File | Việc |
 |---|---|
