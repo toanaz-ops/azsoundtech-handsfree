@@ -459,6 +459,14 @@ public:
     void setAiUsableForTest (bool usable);
     void setAiLogFileForTest (juce::File file) { aiLogFileOverrideForTest_ = std::move (file); }
     void tickAiForTest() { tickAi(); }
+    // Lane C2 seams. loadNetworkModelForTest swaps in a model (e.g. an assist fixture)
+    // exactly the way the constructor loads the embedded one.
+    void loadNetworkModelForTest (const std::function<std::unique_ptr<CandidateClassifier> (juce::String&)>& make)
+        { loadNetworkModel (make); }
+    [[nodiscard]] CandidateClassifier::Authority networkAuthorityForTest() const { return nnAuthority_; }
+    [[nodiscard]] AiMode networkCeilingForTest() const { return aiSupervisor_->networkCeiling(); }
+    [[nodiscard]] juce::var sessionHeaderForTest() const { return sessionHeader(); }
+
     /** The band the supervisor reads for a slot: the raw band through the chip's 750 ms hold (time is a parameter). */
     [[nodiscard]] static AiRingRisk heldAiRingRisk (gui::SpectrumView::RingRiskHysteresis& hold, bool valid,
                                                     float score, float threshold, double nowMs);
@@ -652,6 +660,10 @@ private:
 
     // Lane C1b: id of the shadow classifier model, empty when none loaded.
     juce::String  nnModelName_;
+    // Lane C2: what the loaded model may do. Shadow for the shipped model, and for
+    // any model whose JSON does not validly say assist. Written once at construction.
+    CandidateClassifier::Authority nnAuthority_ = CandidateClassifier::Authority::Shadow;
+    float         nnAssistThreshold_ = 0.0f;
     juce::var sessionHeader() const;
     static juce::var notchEventToVar (const NotchController::NotchEvent& e);
     // Lane C0: JSON for one near-miss candidate; built at flush time.
@@ -791,6 +803,12 @@ private:
     std::array<gui::SpectrumView::RingRiskHysteresis, kMaxSlots> aiRiskHold_;   // per slot, for readAiState()
     [[nodiscard]] bool copilotUsable();   // the ask flow's predicate: consent + provider + model + key / base URL
     void applyAiMode (AiMode mode);
+    // Lane C2: arms / disarms every controller's network assist from the AI mode,
+    // the model's authority, the engine mode and lane M. Idempotent (relaxed
+    // atomic stores); called on every AI-mode and engine-mode change and each tick.
+    void refreshNetworkActs();
+    // Loads one classifier per controller from `make` (detector threads stopped).
+    void loadNetworkModel (const std::function<std::unique_ptr<CandidateClassifier> (juce::String&)>& make);
     void setAiModeFromSettings();
     // Lane L3a: pushes the mode, the supervisor chip, the proposal rows and the
     // chart ghosts for the displayed slot into the GUI. Display only: it reads

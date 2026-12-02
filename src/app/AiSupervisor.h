@@ -41,6 +41,8 @@
 // else. L3a: the LLM may only SUGGEST (L3c raises it to Act), the network may
 // only run in the shadow (phase C2 raises it, behind the assist gate).
 constexpr AiMode kLlmAiCeiling     = AiMode::Suggest;
+// The network's ceiling with NO assist-authority model loaded (the shipped state).
+// With one, MainComponent calls setNetworkCeiling (networkAiCeiling (true)).
 constexpr AiMode kNetworkAiCeiling = AiMode::Shadow;
 
 //==============================================================================
@@ -195,7 +197,11 @@ public:
     void   setRequestedMode (AiMode mode);
     [[nodiscard]] AiMode requestedMode() const noexcept { return requested_; }
     [[nodiscard]] AiMode effectiveLlmMode() const noexcept { return effectiveAiMode (requested_, kLlmAiCeiling); }
-    [[nodiscard]] AiMode effectiveNetworkMode() const noexcept { return effectiveAiMode (requested_, kNetworkAiCeiling); }
+    [[nodiscard]] AiMode effectiveNetworkMode() const noexcept { return effectiveAiMode (requested_, networkCeiling_); }
+    // Lane C2: reporting only (the `ai_mode` log line says what the network may do).
+    // Raised to Act only by a model with assist authority; never read by a decision here.
+    void setNetworkCeiling (AiMode ceiling) noexcept { networkCeiling_ = ceiling; }
+    [[nodiscard]] AiMode networkCeiling() const noexcept { return networkCeiling_; }
 
     void setSessionBudget (int calls) noexcept { sessionBudget_ = calls; }
     [[nodiscard]] int sessionBudget() const noexcept { return sessionBudget_; }
@@ -287,6 +293,7 @@ private:
 
     Environment env_;
     AiMode requested_ = AiMode::Shadow;
+    AiMode networkCeiling_ = kNetworkAiCeiling;   // lane C2: raised only by an assist-authority model
     int sessionBudget_ = kDefaultSessionBudget;
     int callsThisSession_ = 0;
     std::uint32_t generation_ = 0;

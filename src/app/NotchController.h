@@ -310,10 +310,16 @@ public:
         float lrRatio = 0.0f;
         // Lane C1b (shadow): the candidate classifier's opinion on this
         // placement. Detector-origin placements only, and only when a
-        // classifier is loaded AND had an opinion. NOTHING reads it for a
-        // decision -- it exists to be written to the session log.
+        // classifier is loaded AND had an opinion. It is written to the session
+        // log, and (lane C2) read by ONE decision: step 2b of placeConfirmed, only
+        // while setNetworkActs armed the network, which needs an assist model.
         bool  hasNnScore = false;
         float nnScore = 0.0f;
+        // Lane C2 (K1): true when the network deepened this placement's STARTING
+        // depth (the notch is the detector's, only the first rung moved). Set
+        // events only; logged as nn_assist: "depth" and mirrored in `author`
+        // (Author::Network). Never true unless setNetworkActs armed the network.
+        bool  nnAssistDepth = false;
         std::shared_ptr<const SpectralContext> ctx;   // null unless hasScore
     };
     using EventSink = std::function<void (const NotchEvent&)>;
@@ -367,7 +373,8 @@ public:
     // thread STOPPED, message thread. One instance per controller, NEVER
     // shared (CandidateClassifier::score() writes scratch state). nullptr =
     // no classifier. The classifier changes NOTHING but the score carried on
-    // CandidateRecord / NotchEvent.
+    // CandidateRecord / NotchEvent -- unless setNetworkActs() armed it (lane C2),
+    // which only a model with authority assist can cause.
     void setCandidateClassifier (std::unique_ptr<CandidateClassifier> classifier);
     bool hasCandidateClassifier() const { return classifier_ != nullptr; }
 
@@ -393,9 +400,24 @@ public:
         { return classifier_ != nullptr ? shadowScore (in) : std::nullopt; }
     // Lane L3a: false = the shadow classifier is never asked (AI mode Off), so
     // no nn_score is produced or logged. Thread-safe, relaxed, default true.
-    // Never read by any placement / ladder / release decision.
+    // Lane C2: with scoring off there is no score, so the network cannot act
+    // either (AI mode Off). Not otherwise read by any placement / ladder decision.
     void setShadowScoringEnabled (bool enabled) noexcept { shadowScoringEnabled_.store (enabled, std::memory_order_relaxed); }
     bool shadowScoringEnabled() const noexcept { return shadowScoringEnabled_.load (std::memory_order_relaxed); }
+
+    // Lane C2 (K1, docs/superpowers/specs/2026-11-09-ai-drive-design.md section 4).
+    // Arms the network to deepen the STARTING depth of a detector placement to the
+    // second ladder rung (-12 dB) when its score is >= `threshold` and the
+    // placement's own detector score is >= kConfirmScore. This one relaxed atomic
+    // is the ONLY AI state the detector path reads. Safe from any thread. `acts`
+    // false, or a threshold that is NaN or outside
+    // [CandidateClassifier::kMinAssistThreshold, kMaxAssistThreshold], disarms it.
+    // The network never vetoes, never places, never reaches below the ceiling
+    // (the existing max() still runs after it) and never touches a Soundcheck
+    // placement. Default: disarmed.
+    void setNetworkActs (bool acts, float threshold) noexcept;
+    bool  networkActs() const noexcept { return networkAssistThreshold_.load (std::memory_order_relaxed) >= 0.0f; }
+    float networkAssistThreshold() const noexcept;   // 0 when disarmed
     bool modelMutexIsFreeForTest();                  // try_lock + unlock
     void failNextSetNotchOnLaneForTest (int lane);   // -1 = off
     // Lane L3a, TEST ONLY: places a Detector-origin notch tagged with `author`,
@@ -891,8 +913,11 @@ private:
     // Read-only: scores one candidate and times the call. nullopt = no opinion.
     std::optional<float> shadowScore (const CandidateClassifier::RawInput& in);
     // Lane L3a: AI mode Off. Gates ONLY the two shadowScore call sites (and so
-    // the nn_* log fields). Relaxed: no decision reads it.
+    // the nn_* log fields, and -- lane C2 -- the score step 2b would read).
     std::atomic<bool> shadowScoringEnabled_ { true };
+    // Lane C2: the armed threshold, or -1 = disarmed. ONE atomic, so the detector
+    // can never see "armed" with a stale threshold.
+    std::atomic<float> networkAssistThreshold_ { -1.0f };
     void publishNnStats();
     std::atomic<int> failSetNotchLaneForTest_ { -1 };
     // Lane G seam (M-6): forces {frameScoreValid_, frameMaxScore_} for the

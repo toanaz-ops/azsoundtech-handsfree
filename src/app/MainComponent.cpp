@@ -315,29 +315,20 @@ MainComponent::MainComponent()
 
     // Lane L3a: the supervisor, on its OWN SidecarRunner (never the ask box's).
     aiSupervisor_ = makeAiSupervisor (std::make_unique<SidecarAiLauncher>());
-    setAiModeFromSettings();
 
     // Lane C1b (shadow): the candidate classifier. Loaded HERE and nowhere
     // else, with every detector thread still stopped -- the same precondition
     // as setCandidateSink(). One instance per controller (score() writes
     // scratch state). The model is the embedded UNTRAINED fixture: its score
-    // means nothing about feedback and nothing reads it for a decision; it only
-    // reaches the session log. If it does not load, no controller gets a
-    // classifier and the app runs exactly as before.
-    for (auto& controller : notchControllers_)
-    {
-        juce::String error;
-        auto classifier = makeEmbeddedCandidateClassifier (error);
-        if (classifier == nullptr)
-        {
-            nnModelName_ = juce::String();
-            for (auto& c : notchControllers_)
-                c->setCandidateClassifier (nullptr);
-            break;
-        }
-        nnModelName_ = classifier->modelName();
-        controller->setCandidateClassifier (std::move (classifier));
-    }
+    // means nothing about feedback and, with authority shadow, nothing reads it for
+    // a decision; it only reaches the session log. Lane C2: a model with authority
+    // `assist` is the only one that can arm refreshNetworkActs(); the shipped one
+    // never does. If it does not load, no controller gets a classifier and the app
+    // runs exactly as before.
+    loadNetworkModel ([] (juce::String& error) { return makeEmbeddedCandidateClassifier (error); });
+    // After the model is known: the first `ai_mode` log line then reports the network's
+    // real ceiling (lane C2), and the first refreshNetworkActs() sees its authority.
+    setAiModeFromSettings();
     sessionLogger_.setSessionEndExtraFields ([this] (juce::DynamicObject& o)
     {
         if (nnModelName_.isEmpty())
@@ -1307,6 +1298,10 @@ juce::var MainComponent::notchEventToVar (const NotchController::NotchEvent& e)
     // Lane C1b: absent, never 0, when the classifier had no opinion.
     if (e.hasNnScore)
         o->setProperty ("nn_score", roundSig3 ((double) e.nnScore));
+    // Lane C2 (K1): the network deepened this placement's starting depth. The
+    // field is ABSENT otherwise (tools/nn/dataset.py keeps such rows, tagged, D8).
+    if (e.nnAssistDepth)
+        o->setProperty ("nn_assist", "depth");
 
     if (e.ctx != nullptr)
     {
@@ -1409,6 +1404,8 @@ juce::var MainComponent::sessionHeader() const
     {
         o->setProperty ("nn_model", nnModelName_);
         o->setProperty ("nn_feature_set", CandidateClassifier::kFeatureSet);
+        // Lane C2: what the model was ALLOWED to do this session (tools/logstats.py).
+        o->setProperty ("nn_authority", nnAuthority_ == CandidateClassifier::Authority::Assist ? "assist" : "shadow");
     }
     o->setProperty ("app_version", appVersion_);
     o->setProperty ("os", juce::SystemStats::getOperatingSystemName());
@@ -1666,7 +1663,11 @@ std::unique_ptr<AiSupervisor> MainComponent::makeAiSupervisor (std::unique_ptr<A
         settings_.aiCallStartsMs = starts;
         saveSettings();
     };
-    return std::make_unique<AiSupervisor> (std::move (env));
+    auto supervisor = std::make_unique<AiSupervisor> (std::move (env));
+    // Lane C2: a supervisor rebuilt later (a test swaps the launcher) must keep the
+    // network's real ceiling, not fall back to the shipped Shadow one.
+    supervisor->setNetworkCeiling (networkAiCeiling (nnAuthority_ == CandidateClassifier::Authority::Assist));
+    return supervisor;
 }
 
 // Consent withdrawn or a key deleted: the AI must stop NOW, not at the next
@@ -1696,6 +1697,49 @@ void MainComponent::setAiUsableForTest (bool usable)
     aiUsableCheckedMs_ = std::numeric_limits<std::int64_t>::max() / 2;
 }
 
+void MainComponent::loadNetworkModel (const std::function<std::unique_ptr<CandidateClassifier> (juce::String&)>& make)
+{
+    // Every detector thread is stopped (constructor, or a test that never started
+    // them). One instance per controller: score() writes scratch state. If any
+    // load fails NO controller keeps a classifier and the app runs as before.
+    nnModelName_ = juce::String();
+    nnAuthority_ = CandidateClassifier::Authority::Shadow;
+    nnAssistThreshold_ = 0.0f;
+    for (auto& controller : notchControllers_)
+    {
+        juce::String error;
+        auto classifier = make (error);
+        if (classifier == nullptr)
+        {
+            nnModelName_ = juce::String();
+            nnAuthority_ = CandidateClassifier::Authority::Shadow;
+            nnAssistThreshold_ = 0.0f;
+            for (auto& c : notchControllers_)
+                c->setCandidateClassifier (nullptr);
+            break;
+        }
+        nnModelName_ = classifier->modelName();
+        nnAuthority_ = classifier->authority();
+        nnAssistThreshold_ = classifier->assistThreshold();
+        controller->setCandidateClassifier (std::move (classifier));
+    }
+    if (aiSupervisor_ != nullptr)
+        aiSupervisor_->setNetworkCeiling (networkAiCeiling (nnAuthority_ == CandidateClassifier::Authority::Assist));
+    refreshNetworkActs();
+}
+
+void MainComponent::refreshNetworkActs()
+{
+    // Lane C2. Everything the network needs to be allowed to act, read on the
+    // message thread and pushed to each detector as ONE relaxed atomic. With the
+    // shipped model (authority shadow) this is false in every AI mode.
+    const bool measuring = soundcheckLock_ == SoundcheckLock::Measuring || soundcheckConfirmPending_;
+    const bool mayAct = networkMayAct (settings_.aiMode, nnAuthority_ == CandidateClassifier::Authority::Assist,
+                                       engine_.getMode() == AudioEngine::Mode::Auto, measuring);
+    for (auto& controller : notchControllers_)
+        controller->setNetworkActs (mayAct, nnAssistThreshold_);
+}
+
 void MainComponent::applyAiMode (AiMode mode)
 {
     // Off really means no AI runs: the shadow classifier is gated off too. The
@@ -1703,6 +1747,7 @@ void MainComponent::applyAiMode (AiMode mode)
     // or ladder decision reads it.
     for (auto& controller : notchControllers_)
         controller->setShadowScoringEnabled (mode != AiMode::Off);
+    refreshNetworkActs();
 }
 
 void MainComponent::setAiMode (AiMode mode)
@@ -2356,6 +2401,7 @@ void MainComponent::requestMode (AudioEngine::Mode mode)
     // getSoundcheckSecondsRemaining() (bridge design section 4), which does not
     // exist yet.
     engine_.setMode (mode);
+    refreshNetworkActs();   // lane C2: BYPASS / SOUNDCHECK disarm the network at once
     modeBar_.setDisplayedMode (engine_.getMode());
     aiSupervisor_->invalidate();   // L3a: an engine-mode change makes an in-flight answer stale
 
@@ -2810,6 +2856,7 @@ void MainComponent::askForSoundcheckConfirmation (
     // DOES arm, the Measuring lock takes ownership of the button before this
     // one would have restored it.
     soundcheckConfirmPending_ = true;
+    refreshNetworkActs();   // lane C2: a pending confirmation is lane M "measuring"
     updateMeasureEnabled();
 
     // The answer arrives after this returns, possibly after the window has been
@@ -2827,6 +2874,7 @@ void MainComponent::askForSoundcheckConfirmation (
                 return;
 
             safe->soundcheckConfirmPending_ = false;
+            safe->refreshNetworkActs();
 
             if (! confirmed)
             {
@@ -2897,6 +2945,7 @@ void MainComponent::armSoundcheck (const std::vector<SoundcheckController::Targe
 void MainComponent::setSoundcheckLock (const SoundcheckLock lock)
 {
     soundcheckLock_ = lock;
+    refreshNetworkActs();   // lane C2: lane M measuring disarms the network
 
     const bool measuring = lock == SoundcheckLock::Measuring;
     // Measuring OR Pending: a run in flight, or proposals on screen waiting for
@@ -3667,6 +3716,7 @@ void MainComponent::tickAi()
     for (const auto& p : placements)
         aiSupervisor_->notePlacement (p.slot, p.lane, p.hz, p.atMs);
     aiSupervisor_->tick();
+    refreshNetworkActs();   // lane C2: also catches an engine-mode change made elsewhere
     refreshAiViews();   // the pending line counts seconds; ghosts follow the live depth
 }
 

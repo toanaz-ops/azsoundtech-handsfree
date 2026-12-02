@@ -104,6 +104,20 @@ std::optional<float> NotchController::shadowScore (const CandidateClassifier::Ra
     return s;
 }
 
+void NotchController::setNetworkActs (bool acts, float threshold) noexcept
+{
+    // Disarmed (-1) for anything that is not a plainly valid threshold: a NaN, an
+    // inf or an out-of-range value must never arm the network, and `acts` false
+    // always disarms. One store, so the detector sees a consistent pair.
+    const bool arm = acts && CandidateClassifier::isValidAssistThreshold (threshold);
+    networkAssistThreshold_.store (arm ? threshold : -1.0f, std::memory_order_relaxed);
+}
+
+float NotchController::networkAssistThreshold() const noexcept
+{
+    return std::max (0.0f, networkAssistThreshold_.load (std::memory_order_relaxed));
+}
+
 void NotchController::publishNnStats()
 {
     // Writer side only: the detector thread (end of runOnce) or the caller of
@@ -1393,12 +1407,70 @@ void NotchController::placeConfirmed (int lane, const PeakinessAnalyzer::Candida
     if (index < 0)
         return;   // chain full on the lanes concerned: same outcome as today
 
+    NotchEvent scored;
+    scored.hasScore = true;
+    scored.confirmedLane = lane;
+    scored.score = pc.finalScore; scored.peakiness = pc.breakdown.rawPeakiness;
+    scored.pNorm = pc.breakdown.pNorm; scored.rise = pc.breakdown.rNorm;
+    scored.novelty = pc.breakdown.mNorm; scored.penalty = pc.breakdown.penalty;
+    scored.riseRatio = pc.breakdown.riseRatio;   // B-5: the RAW ratio, not rNorm
+    scored.asymmetry = pc.asymmetry; scored.persistNeeded = pc.persistNeeded; scored.thr = pc.thr;
+    if (pc.other != nullptr && cand.bin >= 0 && cand.bin < Detector::kNumBins)
+    {
+        // Lane C0: this lane over the other lane at the notch bin; the same
+        // 1e-12 floor the scorer uses for its reference division.
+        scored.hasLrRatio = true;
+        scored.lrRatio = pc.now[cand.bin] / std::max (pc.other[cand.bin], 1.0e-12f);
+    }
+    // Lane C1b (shadow): detector placements only. No lock held (modelMutex_ was
+    // released above). `scored` is a local, so the score reaches the session log
+    // through the event. Lane C2: this call now sits ABOVE the depth choice, because
+    // step 2b below may read the score; the call itself, its inputs and its place
+    // relative to the index lookup (it still runs only for a placement that will
+    // happen) are unchanged.
+    if (classifier_ != nullptr && shadowScoringEnabled_.load (std::memory_order_relaxed)
+        && origin == Origin::Detector
+        && cand.bin >= 0 && cand.bin < Detector::kNumBins)
+    {
+        CandidateClassifier::RawInput in;
+        in.hz = (float) cand.frequencyHz; in.peakiness = scored.peakiness; in.pNorm = scored.pNorm;
+        in.rNorm = scored.rise; in.riseRatio = scored.riseRatio; in.mNorm = scored.novelty;
+        in.penalty = scored.penalty;
+        in.hasOtherLane = scored.hasLrRatio;
+        in.lrRatio = scored.hasLrRatio ? scored.lrRatio : 0.0f;
+        for (int k = 0; k < kCandidateNearBins; ++k)
+        {
+            const int b = cand.bin + k - kCandidateNearBins / 2;
+            in.nearMags[(std::size_t) k] = (b >= 0 && b < Detector::kNumBins) ? pc.now[b] : 0.0f;
+        }
+        if (const auto s = shadowScore (in))
+        {
+            scored.hasNnScore = true;
+            scored.nnScore = *s;
+        }
+    }
+
     // --- the depth choice (spec 4.3). It lives BELOW the index lookup so that
     // Task 8's step 3 can read the room memory the lookup above provides.
     double depthDb = kDepthLadderDb[0];                       // step 1: -6
     if (pc.breakdown.riseRatio >= kSteepRiseRatio)            // step 2: +6 dB or more
         depthDb = kDepthLadderDb[1];                          //         over the rise
                                                               //         window -> -12
+    // step 2b (lane C2, K1 -- docs/superpowers/specs/2026-11-09-ai-drive-design.md
+    // section 4): a trained network with `assist` authority that is SURE this is a
+    // real howl may start the notch on the second rung. It only ever lowers the
+    // starting depth of a notch the detector already decided to place: the set of
+    // notches, the index, the frequency and the Q do not change; it never vetoes;
+    // it is never asked below kConfirmScore (there are no labels there); the
+    // ceiling below still clamps it; and the Soundcheck override stays last.
+    // `networkThr` is the one AI value the detector path reads (-1 = disarmed).
+    const double depthBeforeBoost = depthDb;
+    const float networkThr = networkAssistThreshold_.load (std::memory_order_relaxed);
+    const bool networkMayBoost = networkThr >= 0.0f && origin == Origin::Detector
+                                 && scored.hasNnScore && scored.nnScore >= networkThr
+                                 && pc.finalScore >= CandidateScorer::kConfirmScore;
+    if (networkMayBoost)
+        depthDb = std::min (depthDb, kDepthLadderDb[1]);
     // step 3 (spec 4.6): this bin howled before, recently, and we know what it
     // took. Skip the crawl. Nowhere else: this is the ONE place a remembered
     // depth may enter a placement.
@@ -1414,8 +1486,11 @@ void NotchController::placeConfirmed (int lane, const PeakinessAnalyzer::Candida
     // branch asked for, on a howl already loud enough to have triggered it --
     // i.e. the memory would make the app quieter-acting at exactly the bin it
     // was added to protect. Steps 1-2 stay the floor; the memory only lowers.
-    if (! std::isnan (remembered))
-        depthDb = std::min (depthDb, remembered);
+    const auto afterMemory = [&] (double d)
+    {
+        return std::isnan (remembered) ? d : std::min (d, remembered);
+    };
+    depthDb = afterMemory (depthDb);
 
     // step 4: never deeper than the ceiling, which under Q13 IS the deepest
     // rung. max() picks the SHALLOWER of the two because deeper is more
@@ -1428,6 +1503,13 @@ void NotchController::placeConfirmed (int lane, const PeakinessAnalyzer::Candida
     // the room needed (-9 -> -6) or place DEEPER than the notch ever ran
     // (-9 -> -12), which invariant 2 forbids.
     depthDb = std::max (depthDb, ceiling);
+
+    // Lane C2: did the network actually change the outcome? Same steps 3-4 on
+    // the depth WITHOUT step 2b. Only a strictly deeper result counts as a
+    // boost: a memory entry or a ceiling that already put the notch there
+    // leaves it the detector's own placement, attributed to the detector.
+    const bool networkBoosted = networkMayBoost
+                                && depthDb < std::max (afterMemory (depthBeforeBoost), ceiling);
 
     // KD-7, and this line STAYS LAST: soundcheck has no ladder and no room
     // memory. Those notches never deepen, never release and never reclamp, so
@@ -1463,50 +1545,13 @@ void NotchController::placeConfirmed (int lane, const PeakinessAnalyzer::Candida
         std::copy_n (pc.other, Detector::kNumBins, ctx->other.begin());
     }
 
-    NotchEvent scored;
-    scored.hasScore = true;
-    scored.confirmedLane = lane;
-    scored.score = pc.finalScore; scored.peakiness = pc.breakdown.rawPeakiness;
-    scored.pNorm = pc.breakdown.pNorm; scored.rise = pc.breakdown.rNorm;
-    scored.novelty = pc.breakdown.mNorm; scored.penalty = pc.breakdown.penalty;
-    scored.riseRatio = pc.breakdown.riseRatio;   // B-5: the RAW ratio, not rNorm
-    scored.asymmetry = pc.asymmetry; scored.persistNeeded = pc.persistNeeded; scored.thr = pc.thr;
-    if (pc.other != nullptr && cand.bin >= 0 && cand.bin < Detector::kNumBins)
-    {
-        // Lane C0: this lane over the other lane at the notch bin; the same
-        // 1e-12 floor the scorer uses for its reference division.
-        scored.hasLrRatio = true;
-        scored.lrRatio = pc.now[cand.bin] / std::max (pc.other[cand.bin], 1.0e-12f);
-    }
-    // Lane C1b (shadow): detector placements only. Read-only; no lock held
-    // (modelMutex_ was released above). `scored` is a local, so the score can
-    // only ever reach the session log through the event.
-    if (classifier_ != nullptr && shadowScoringEnabled_.load (std::memory_order_relaxed)
-        && origin == Origin::Detector
-        && cand.bin >= 0 && cand.bin < Detector::kNumBins)
-    {
-        CandidateClassifier::RawInput in;
-        in.hz = (float) cand.frequencyHz; in.peakiness = scored.peakiness; in.pNorm = scored.pNorm;
-        in.rNorm = scored.rise; in.riseRatio = scored.riseRatio; in.mNorm = scored.novelty;
-        in.penalty = scored.penalty;
-        in.hasOtherLane = scored.hasLrRatio;
-        in.lrRatio = scored.hasLrRatio ? scored.lrRatio : 0.0f;
-        for (int k = 0; k < kCandidateNearBins; ++k)
-        {
-            const int b = cand.bin + k - kCandidateNearBins / 2;
-            in.nearMags[(std::size_t) k] = (b >= 0 && b < Detector::kNumBins) ? pc.now[b] : 0.0f;
-        }
-        if (const auto s = shadowScore (in))
-        {
-            scored.hasNnScore = true;
-            scored.nnScore = *s;
-        }
-    }
     scored.ctx = ctx;
+    scored.nnAssistDepth = networkBoosted;   // Soundcheck: networkMayBoost is false by origin
 
     int applied = 0;
     for (int l = firstLane; l <= lastLane; ++l)
-        if (setNotchImpl (l, index, cand.frequencyHz, q, depthDb, origin, Author::Detector, &scored))
+        if (setNotchImpl (l, index, cand.frequencyHz, q, depthDb, origin,
+                          networkBoosted ? Author::Network : Author::Detector, &scored))
             ++applied;
 
     // Review finding (round 1, corrected in round 2): under LINKED, lane 0 and
