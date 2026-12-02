@@ -36,11 +36,13 @@ worktree không nổ*.
    chạy cả trên `push` tới `main`, nên có thể `git fetch` → `git rebase
    origin/main` → test hẹp → push thẳng (không force). `main` đỏ = sửa tiến hoặc
    `git revert` ngay trong lượt đó. Không merge lane vào `main` local.
-4. **CI xanh trước khi merge.** `.github/workflows/build.yml` chạy trên
-   `pull_request` tới `main` (và `develop`) và trên `push` tới `main`, matrix `windows-latest` +
-   `macos-latest`, build Release rồi `ctest`. Khoảng 25 phút. Đây là **lần duy
-   nhất** code này được dịch bằng clang — máy phát triển chỉ có MSVC, và §6 kể
-   chuyện điều đó đã che một lỗi suốt 10 ngày.
+4. **CI xanh trước khi merge.** `.github/workflows/build.yml` chạy job `windows`
+   (`windows-latest`, build Release rồi `ctest`, khoảng 25 phút) trên
+   `pull_request` tới `main`/`develop` và trên `push` tới `main`. Job `macos`
+   (clang) **không** chạy mỗi PR: chỉ theo lịch hằng tuần (thứ Hai) và khi bấm
+   tay (`workflow_dispatch`). Đây là **lần duy nhất** code này được dịch bằng
+   clang — máy phát triển chỉ có MSVC, và §6 kể chuyện điều đó đã che một lỗi
+   suốt 10 ngày — nên lỗi clang chỉ lộ ra ở lượt chạy tuần/tay, không ở PR.
 5. **Người merge phải dán bằng chứng.** Không có branch protection (xem §4), nên
    hàng rào duy nhất là output `gh pr checks` xanh dán vào PR hoặc vào báo cáo.
    Đây là live-sound DSP: một build lọt qua sẽ đi tới PA thật.
@@ -196,10 +198,11 @@ pwsh -File installer\release-alpha.ps1
 Script sửa `CMakeLists.txt` (dòng `project(HandsFree VERSION x.y.z)`). Commit
 bump đó **đi qua một PR nhỏ**, `chore(release): 1.x.y`.
 
-**Đã chọn: PR nhỏ, không commit thẳng.** Phương án kia — coi bump một dòng là
-ngoại lệ được push thẳng lên `main` — gọn hơn đúng một lần, rồi mở lại đúng cái
-cửa mà quy ước này sinh ra để đóng: một khi có một loại commit được đi thẳng,
-ranh giới thành chuyện tự đánh giá. Và bump *có thể* phá build —
+**Đã chọn: bump đi qua PR nhỏ, không push thẳng** — dù thay đổi thường được
+phép trunk-based (mục 3). Script release và `CMakeLists.txt` nằm trong vùng
+rủi ro nên giữ PR: coi bump một dòng là ngoại lệ push thẳng gọn hơn đúng một
+lần, rồi mở lại cái cửa mà vùng rủi ro sinh ra để đóng: một khi có một loại
+commit được đi thẳng, ranh giới thành chuyện tự đánh giá. Và bump *có thể* phá build —
 `CMakeLists.txt` là file mà theo `CLAUDE.md` bắt buộc reconfigure + build đầy
 đủ. Để CI kiểm một dòng ấy tốn 25 phút máy và không tốn phút người nào.
 

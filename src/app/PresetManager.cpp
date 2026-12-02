@@ -71,7 +71,8 @@ juce::var numberVar (double value)
 
 // A double that cannot be cast to int without undefined behaviour (NaN, inf,
 // or |x| >= 2^31). A hand-edited "index": 1e20 must be refused here, not
-// reach static_cast<int>. Same bound as AppSettings.cpp's readChannel.
+// reach static_cast<int>. (AppSettings.cpp's readChannel uses a tighter
+// 0 <= d <= 1024 range; this one only guards the cast.)
 bool fitsInInt (double d)
 {
     return std::isfinite (d) && std::abs (d) < 2147483648.0;
