@@ -1,6 +1,6 @@
-# Ghi chú cho team test — AZ Soundtech Hands-free v1.7.0
+# Ghi chú cho team test — AZ Soundtech Hands-free v1.8.0
 
-## Đang chờ bản sau — lane L3b (bạn bấm `ÁP DỤNG` đề xuất của AI, và `HOÀN TÁC`): CHƯA đóng gói
+## Bản 1.8.0 — lane L3b (bạn bấm `ÁP DỤNG` đề xuất của AI, và `HOÀN TÁC`): đã đóng gói
 
 > ### Việc bạn làm được ngay, bản nào cũng vậy
 > **Bấm `GOOD` hoặc `FALSE` trên các notch trong mọi buổi test** (GOOD = đúng là hú, FALSE = đặt oan) và **gửi lại các
@@ -43,10 +43,13 @@ huấn luyện từ nhãn **thật** và đạt cổng độ chính xác ≥ 95 
 Không có gì mới để bạn nhìn thấy hay bấm trong lane này. Nếu một ngày một bản có model thật, ghi chú của bản đó sẽ nói
 rõ; notch do mạng đào sâu sẽ hiện chữ `N` ở cột `BY` (`N>D` nếu detector đào thêm sau đó), và nấc `TỰ LÁI` vẫn do bản L3c mở.
 
-Ngày build: 2026-12-02 (`main` `7d7a04e`) · gate ctest đạt (1129 test đăng ký) · installer
-`AZSoundtech-Handsfree-Setup-1.7.0.exe`.
+Ngày build: 2026-12-02 (`main` `17041db`) · gate ctest đạt (1207 test đăng ký) · installer
+`AZSoundtech-Handsfree-Setup-1.8.0.exe`.
 
-SHA-256 của Setup 1.7.0: **26808746F2169EB397BB7F72F50B3C85DAC9ABADE59944B59829C335AAD38668** · dung lượng: **42 293 844 B (40,3 MB)**.
+SHA-256 của Setup 1.8.0: **D44EBAC15FA40BF2109ABC616A4C8E113AE986CB9001F7A0A67A63B06A4EEBC2** · dung lượng: **42 312 202 B (40,4 MB)**.
+
+Bản 1.7.0 (build 2026-12-02, `main` `7d7a04e`, gate đạt / 1129 test đăng ký, 42 293 844 B / 40,3 MB) SHA-256
+`26808746F2169EB397BB7F72F50B3C85DAC9ABADE59944B59829C335AAD38668`
 
 Bản 1.6.0 (build 2026-11-12, `main` `758fd80`, gate đạt / 1102 test đăng ký, 42 283 543 B / 40,3 MB) SHA-256
 `EF4DC8ECD07F2B5DC819B06D42103DB3E4526E9F7423BB445E94677A32CE5FF5`
@@ -71,7 +74,7 @@ Bản 1.2.0 (đã đóng gói 2026-09-07 21:46, gate 547/547, 26 848 726 byte /
 25,6 MB) SHA-256
 `F701FFFCF563835EE9BE7D6ECAB623AC46EA0597ADC02B17ACFB3A00389C83F3`
 
-Thư mục này hiện giữ **mọi bản từ 1.1.3 đến 1.7.0** (đóng gói không dọn bản cũ) —
+Thư mục này hiện giữ **mọi bản từ 1.1.3 đến 1.8.0** (đóng gói không dọn bản cũ) —
 cài bản số cao nhất trừ khi được nhờ test bản cũ.
 
 > **1.6.0: 0 dB ở mọi ngõ ra, ở mọi nấc của công tắc mới.** Bảng `COPILOT` có công tắc `TẮT` / `BÓNG` / `GỢI Ý`
