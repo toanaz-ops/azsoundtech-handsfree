@@ -10,6 +10,7 @@ even then no request is sent.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -223,6 +224,14 @@ try:
     HAVE_SDK = True
 except ImportError:
     HAVE_SDK = False
+
+
+class RequireSdkInCi(unittest.TestCase):
+    """CI sets HANDSFREE_REQUIRE_COPILOT_SDK so a missing SDK fails instead of skipping."""
+
+    @unittest.skipUnless(os.environ.get("HANDSFREE_REQUIRE_COPILOT_SDK"), "not CI")
+    def test_sdk_importable(self):
+        self.assertTrue(HAVE_SDK, "anthropic SDK missing in the interpreter ctest uses")
 
 
 @unittest.skipUnless(HAVE_SDK, "anthropic not installed")

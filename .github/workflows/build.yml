@@ -69,16 +69,23 @@ jobs:
       # generator. ĐỪNG pin lại về số phiên bản.
       # The copilot tests skip themselves when the anthropic SDK is missing, so
       # without this the default (Anthropic) branch was never exercised on CI.
+      # Install into the SAME interpreter CMake hands to ctest (Python3_EXECUTABLE),
+      # and make a missing SDK a hard failure in CI (see test_copilot.py).
       - name: Install copilot runtime dependencies
-        run: python -m pip install --disable-pip-version-check -r tools/copilot/requirements-runtime.txt
+        run: |
+          $py = python -c "import sys;print(sys.executable)"
+          "HF_PYTHON=$py" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          & $py -m pip install --disable-pip-version-check -r tools/copilot/requirements-runtime.txt
 
       - name: Configure CMake
-        run: cmake -B build -A x64
+        run: cmake -B build -A x64 "-DPython3_EXECUTABLE=$env:HF_PYTHON"
 
       - name: Build
         run: cmake --build build --config Release
 
       - name: Run tests
+        env:
+          HANDSFREE_REQUIRE_COPILOT_SDK: '1'
         run: |
           cd build
           ctest -C Release --output-on-failure
