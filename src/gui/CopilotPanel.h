@@ -104,6 +104,11 @@ public:
     /** `block`: what is missing; `notice`: the last demotion (its sentence says whether it can be switched back
         on); `locked`: a judgement breaker took it for the session. Selectable only when block is None and not locked. */
     void setActState (ActBlock block, std::optional<AiDemotion> notice, bool locked);
+    /** F4: an assist-authority network is loaded, so TU LAI also lets it deepen the start of new notches. Adds ONE fixed
+        sentence to the TU LAI explainer and to the confirm step. With the shipped (shadow) model this is never true. */
+    void setNetworkCanAct (bool canAct);
+    /** F8: the setup the operator was about to confirm changed (provider / model / address / key): withdraw the question. */
+    void cancelActConfirm();
     static juce::String actBlockText (ActBlock block);
     [[nodiscard]] bool isActUsable() const { return actUsable(); }
     [[nodiscard]] AiMode aiMode() const noexcept { return aiMode_; }
@@ -137,12 +142,13 @@ public:
 
     // Fixed texts and sentences: ONE definition the panel paints and the tests assert.
     static juce::String modeLabel (AiMode mode);
-    static juce::String explainerFor (AiMode mode);
+    static juce::String explainerFor (AiMode mode, bool networkCanAct = false);
     static juce::String reasonText (AiProposal::Reason reason);    // empty for the no_action reasons
     static juce::String proposalSentence (const ShownProposal& proposal);
     static juce::String actNoteText();        // why TU LAI is greyed when there is no key / consent
     static juce::String demotionText (AiDemotion cause);   // one sentence per circuit breaker (exhaustive switch)
-    static juce::String actConfirmText();     // the ONE sentence the inline confirmation shows
+    static juce::String actConfirmText (bool networkCanAct = false);   // the ONE sentence the inline confirmation shows (+ one when the network may act too)
+    static juce::String actNetworkNoteText();   // F4: the neural network may also deepen the start of new notches; not in the ledger
     static juce::String actConfirmStatusText();
     static juce::String actConfirmLabel();
     static juce::String actCancelLabel();
@@ -288,6 +294,7 @@ private:
     std::optional<AiDemotion> actNotice_;
     bool actLocked_ = false;
     bool confirmPending_ = false;
+    bool networkCanAct_ = false;   // F4
     juce::TextButton actConfirmButton_, actCancelButton_;
     juce::Rectangle<int> explainerBounds_, chipBounds_, actNoteBounds_;
     juce::Rectangle<int> proposalsArea_;   // heading + list; empty when there are no proposals

@@ -565,6 +565,7 @@ MainComponent::MainComponent()
         if (stored)
         {
             refreshCopilotKeyStatus();
+            copilotPanel_.cancelActConfirm();   // F8: a new key is a changed setup: a pending TU LAI question is withdrawn
             noteCredentialsMayHaveChanged();   // lane L3c: TU LAI may have just become selectable
         }
         else
@@ -1325,6 +1326,8 @@ juce::var MainComponent::notchEventToVar (const NotchController::NotchEvent& e)
         o->setProperty ("reason", retuneReasonName (e.retuneReason));
         o->setProperty ("from_db", (double) e.fromDepthDb);
         o->setProperty ("age_ms", e.ageMs);
+        if (e.aiAssist)
+            o->setProperty ("ai_assist", "reclamp");   // F3: back to a depth an AI apply earned (attribution only)
         return v;   // no score, no ctx: a retune is not a placement decision
     }
 
@@ -1362,6 +1365,8 @@ juce::var MainComponent::notchEventToVar (const NotchController::NotchEvent& e)
         o->setProperty ("nn_assist", "depth");
     else if (e.nnAssistMemory)
         o->setProperty ("nn_assist", "memory");   // depth came from a room-memory entry the network earned
+    if (e.aiAssist)
+        o->setProperty ("ai_assist", "memory");   // F3: depth came from a room-memory entry an AI apply earned
 
     if (e.ctx != nullptr)
     {
@@ -1781,13 +1786,18 @@ gui::CopilotPanel::ActBlock MainComponent::actBlockNow()
 
 // Lane L3c: the key / consent / provider may have changed (setup panel). Re-read now; if TU LAI is on and the
 // preconditions are gone, it ends (the same path as a withdrawn consent). The panel's segment follows.
+juce::String MainComponent::currentSetupSignature() const
+{
+    return settings_.copilotProvider + "|" + settings_.copilotModel + "|" + settings_.copilotBaseUrl;
+}
+
 void MainComponent::noteCredentialsMayHaveChanged()
 {
     aiUsableCheckedMs_ = -1;
     (void) aiUsableNow();
     // D20: ANY change of provider / model / address while TU LAI is on ends it (the operator confirmed THIS setup),
     // even when the new one is usable; a first sight of the setup is not a change.
-    const auto signature = settings_.copilotProvider + "|" + settings_.copilotModel + "|" + settings_.copilotBaseUrl;
+    const auto signature = currentSetupSignature();
     const bool setupChanged = actSetupSignature_.isNotEmpty() && signature != actSetupSignature_;
     actSetupSignature_ = signature;
     if (aiSupervisor_ != nullptr && aiSupervisor_->requestedMode() == AiMode::Act
@@ -1798,9 +1808,9 @@ void MainComponent::noteCredentialsMayHaveChanged()
     refreshAiViews();
 }
 
-// Consent withdrawn or a key deleted: the AI must stop NOW, not at the next
-// 5 s usability re-check. Cancels a call in flight, drops pending triggers and
-// forgets the cached "usable" answer so the very next tick re-reads it.
+// Consent withdrawn or a key deleted: the AI must stop NOW. Cancels a call in flight, drops pending triggers and
+// forgets the cached "usable" answer so the next read re-reads it. (D20: the answer is cached by EVENT, not by a
+// timer; a key removed outside the app is only seen when one of these events fires or the failure breaker trips.)
 void MainComponent::stopAiAfterCredentialChange()
 {
     aiUsableCheckedMs_ = -1;
@@ -1892,7 +1902,7 @@ void MainComponent::setAiMode (AiMode mode)
         return;
     }
     if (mode == AiMode::Act)   // D20: the operator confirmed THIS provider / model / address
-        actSetupSignature_ = settings_.copilotProvider + "|" + settings_.copilotModel + "|" + settings_.copilotBaseUrl;
+        actSetupSignature_ = currentSetupSignature();
     settings_.aiMode = mode;
     applyAiMode (mode);
     aiSupervisor_->setRequestedMode (mode);   // logs ai_mode, invalidates an in-flight call
@@ -1908,6 +1918,15 @@ void MainComponent::refreshAiViews()
     const auto& supervisor = *aiSupervisor_;
     const auto& proposals = supervisor.proposals();
 
+    // F8: the operator is being asked to confirm TU LAI for THIS provider / model / address; if the setup changes under
+    // the question, it is withdrawn (they would be confirming something they never saw).
+    {
+        const auto signature = currentSetupSignature();
+        if (lastSeenSetupSignature_.isNotEmpty() && signature != lastSeenSetupSignature_)
+            copilotPanel_.cancelActConfirm();
+        lastSeenSetupSignature_ = signature;
+    }
+    copilotPanel_.setNetworkCanAct (nnAuthority_ == CandidateClassifier::Authority::Assist);   // F4
     copilotPanel_.setActState (actBlockNow(), supervisor.lastDemotion(), supervisor.actLocked());
     copilotPanel_.setAiMode (settings_.aiMode);
     // Nothing to say while idle with no proposals, and nothing while the
@@ -3871,7 +3890,8 @@ void MainComponent::tickAi()
         aiSupervisor_->notePlacement (p.slot, p.lane, p.hz, p.atMs);
     aiSupervisor_->tick();
     // Lane L3c backstop: the key or consent went away by a route that called nothing (deleted outside the app,
-    // provider switched): Act ends here, within one 5 s usability check.
+    // provider switched): Act ends here -- as soon as actBlockNow() reads a changed answer. The usability answer is
+    // cached by event (D20), so a key removed OUTSIDE the app is seen at the next event or at the 3-failure breaker.
     if (aiSupervisor_->requestedMode() == AiMode::Act)
     {
         const auto block = actBlockNow();

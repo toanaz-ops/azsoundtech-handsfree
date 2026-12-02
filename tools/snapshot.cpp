@@ -58,6 +58,8 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "app/CandidateClassifier.h"
+#include "app/EmbeddedClassifier.h"
 #include "app/MainComponent.h"
 #include "app/SoundcheckController.h"
 #include "dsp/Detector.h"
@@ -1033,6 +1035,45 @@ int main (int argc, char** argv)
             if (! shoot (app, outDir.getChildFile ("console-ai-act-confirm.png"))
                 || ! shootCopilotZoom (app, outDir.getChildFile ("console-ai-act-confirm-zoom.png")))
                 return 1;
+
+            // Phase review F4: the same confirm step with an assist-authority model loaded. REAL: the production
+            // setNetworkCanAct wiring and the production sentence. STAGED: the model is the repository's assist FIXTURE
+            // (the shipped one is shadow), swapped in through the same seam the tests use.
+            {
+                panel.getActCancelButtonForTest().onClick();
+                const auto fixture = juce::File (HANDSFREE_SOURCE_DIR)
+                                         .getChildFile ("tests/fixtures/classifier-assist-fixture-v1.json").loadFileAsString();
+                app.loadNetworkModelForTest ([&fixture] (juce::String& error)
+                {
+                    auto c = std::make_unique<CandidateClassifier>();
+                    return c->loadFromJson (fixture, error) ? std::move (c) : nullptr;
+                });
+                app.timerCallbackForTest();
+                clickSeg (panel.getModeSwitchForTest().getSegmentForTest (3));
+                app.resized();
+                if (! panel.isActConfirmPendingForTest()
+                    || ! panel.getExplainerTextForTest().contains (gui::CopilotPanel::actNetworkNoteText()))
+                {
+                    std::cerr << "snapshot: the assist-model confirm step does not carry the network sentence" << std::endl;
+                    return 1;
+                }
+                std::cout << "console-ai-act-confirm-network: the confirm step with an ASSIST-authority model loaded: one more fixed "
+                             "sentence says the network may also deepen the start of new notches (not in DA AP DUNG). Nothing applied."
+                          << std::endl;
+                if (! shoot (app, outDir.getChildFile ("console-ai-act-confirm-network.png"))
+                    || ! shootCopilotZoom (app, outDir.getChildFile ("console-ai-act-confirm-network-zoom.png")))
+                    return 1;
+                panel.getActCancelButtonForTest().onClick();
+                app.loadNetworkModelForTest ([] (juce::String& error) { return makeEmbeddedCandidateClassifier (error); });
+                app.timerCallbackForTest();
+                clickSeg (panel.getModeSwitchForTest().getSegmentForTest (3));
+                app.resized();
+                if (! panel.isActConfirmPendingForTest())
+                {
+                    std::cerr << "snapshot: re-opening the confirm step failed" << std::endl;
+                    return 1;
+                }
+            }
 
             panel.getActConfirmButtonForTest().onClick();
             if (app.aiMode() != AiMode::Act)

@@ -108,6 +108,7 @@ const char* const kDemoEngine = "T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xc3\xa3 t\xe1
 const char* const kDemoCredentials = "T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xc3\xa3 t\xe1\xba\xaft: kho\xc3\xa1 API, \xc4\x91\xe1\xbb\x93ng \xc3\xbd ho\xe1\xba\xb7" "c c\xe1\xba\xa5u h\xc3\xacnh AI \xc4\x91\xc3\xa3 \xc4\x91\xe1\xbb\x95i. Ki\xe1\xbb\x83m tra C\xc3\x80I AI r\xe1\xbb\x93i b\xe1\xba\xa5m T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xe1\xbb\x83 b\xe1\xba\xadt l\xe1\xba\xa1i.";
 const char* const kDemoWorld = "T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xc3\xa3 t\xe1\xba\xaft: \xc4\x91\xe1\xbb\x95i thi\xe1\xba\xbft b\xe1\xbb\x8b, n\xe1\xba\xa1p preset ho\xe1\xba\xb7" "c xo\xc3\xa1 h\xe1\xba\xbft notch. B\xe1\xba\xa5m T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xe1\xbb\x83 b\xe1\xba\xadt l\xe1\xba\xa1i.";
 const char* const kActConfirm = "AI s\xe1\xba\xbd t\xe1\xbb\xb1 \xc4\x91\xc3\xa0o s\xc3\xa2u m\xe1\xbb\x99t b\xe1\xba\xad" "c, gi\xe1\xbb\xaf ho\xe1\xba\xb7" "c nh\xe1\xba\xa3 c\xc3\xa1" "c notch do detector \xc4\x91\xe1\xba\xb7t, kh\xc3\xb4ng bao gi\xe1\xbb\x9d t\xc4\x83ng m\xe1\xbb\xa9" "c. B\xe1\xba\xa1n ho\xc3\xa0n t\xc3\xa1" "c \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c \xe1\xbb\x9f \xc4\x90\xc3\x83 \xc3\x81P D\xe1\xbb\xa4NG.";
+const char* const kActNetworkNote = "M\xe1\xba\xa1ng n\xc6\xa1-ron c\xc5\xa9ng c\xc3\xb3 th\xe1\xbb\x83 \xc4\x91\xc3\xa0o s\xc3\xa2u th\xc3\xaam m\xe1\xbb\x99t b\xe1\xba\xad" "c \xc4\x91\xe1\xbb\x99 s\xc3\xa2u kh\xe1\xbb\x9fi \xc4\x91\xe1\xba\xa7u c\xe1\xbb\xa7" "a notch m\xe1\xbb\x9bi. C\xc3\xa1" "c l\xe1\xba\xa7n \xc4\x91\xc3\xb3 kh\xc3\xb4ng n\xe1\xba\xb1m trong \xc4\x90\xc3\x83 \xc3\x81P D\xe1\xbb\xa4NG v\xc3\xa0 kh\xc3\xb4ng ho\xc3\xa0n t\xc3\xa1" "c \xe1\xbb\x9f \xc4\x91\xc3\xb3 (c\xe1\xbb\x99t BY hi\xe1\xbb\x87n N).";
 const char* const kActConfirmButton = "X\xc3\x81" "C NH\xe1\xba\xacN";
 const char* const kActCancelButton = "H\xe1\xbb\xa6Y";
 const char* const kActConfirmStatus = "B\xe1\xba\xadt T\xe1\xbb\xb0 L\xc3\x81I?";
@@ -930,7 +931,12 @@ juce::String CopilotPanel::demotionText (const AiDemotion cause)
     }
     return utf8 (kDemoWorld);
 }
-juce::String CopilotPanel::actConfirmText()        { return utf8 (kActConfirm); }
+juce::String CopilotPanel::actConfirmText (const bool networkCanAct)
+{
+    // F4: ONE extra fixed sentence, only when an assist-authority network may ALSO deepen new notches.
+    return utf8 (kActConfirm) + (networkCanAct ? " " + actNetworkNoteText() : juce::String());
+}
+juce::String CopilotPanel::actNetworkNoteText()    { return utf8 (kActNetworkNote); }
 juce::String CopilotPanel::actConfirmStatusText()  { return utf8 (kActConfirmStatus); }
 juce::String CopilotPanel::actConfirmLabel()       { return utf8 (kActConfirmButton); }
 juce::String CopilotPanel::actCancelLabel()        { return utf8 (kActCancelButton); }
@@ -1068,14 +1074,15 @@ juce::String CopilotPanel::modeLabel (const AiMode mode)
     return {};
 }
 
-juce::String CopilotPanel::explainerFor (const AiMode mode)
+juce::String CopilotPanel::explainerFor (const AiMode mode, const bool networkCanAct)
 {
     switch (mode)
     {
         case AiMode::Off:     return utf8 (kExplainOff);
         case AiMode::Shadow:  return utf8 (kExplainShadow);
         case AiMode::Suggest: return utf8 (kExplainSuggest);
-        case AiMode::Act:     return fmtN (kExplainAct, kAiMaxAutonomousPerWindow, minutes (kAiAutonomousWindowMs));
+        case AiMode::Act:     return fmtN (kExplainAct, kAiMaxAutonomousPerWindow, minutes (kAiAutonomousWindowMs))
+                                    + (networkCanAct ? " " + actNetworkNoteText() : juce::String());
     }
     return {};
 }
@@ -1108,7 +1115,7 @@ juce::String CopilotPanel::proposalSentence (const ShownProposal& proposal)
 void CopilotPanel::reflectAiMode()
 {
     modeSwitch_.setSelectedIndex (segmentOf (aiMode_));
-    explainerText_ = confirmPending_ ? actConfirmText() : explainerFor (aiMode_);
+    explainerText_ = confirmPending_ ? actConfirmText (networkCanAct_) : explainerFor (aiMode_, networkCanAct_);
     repaint (explainerBounds_);
 }
 
@@ -1169,6 +1176,20 @@ void CopilotPanel::beginActConfirm()
     confirmPending_ = true;
     reflectAiMode();
     refreshAfterConfirmChange();
+}
+
+void CopilotPanel::setNetworkCanAct (const bool canAct)
+{
+    if (canAct == networkCanAct_)
+        return;
+    networkCanAct_ = canAct;
+    reflectAiMode();
+    resized();   // the explainer is one or two lines taller
+}
+
+void CopilotPanel::cancelActConfirm()
+{
+    endActConfirm();
 }
 
 void CopilotPanel::endActConfirm()
@@ -1405,14 +1426,14 @@ int CopilotPanel::getContentHeightForTest() const { return content_->getHeight()
 
 // The explainer is measured with the real font at the panel's width, over ALL
 // the texts it can show, so switching mode never makes the layout jump.
-static int explainerHeightFor (const int width, const bool includeConfirm = false)
+static int explainerHeightFor (const int width, const bool includeConfirm, const bool networkCanAct)
 {
     int h = 0;
     juce::StringArray texts;
     for (const auto mode : { AiMode::Off, AiMode::Shadow, AiMode::Suggest, AiMode::Act })
-        texts.add (CopilotPanel::explainerFor (mode));
+        texts.add (CopilotPanel::explainerFor (mode, networkCanAct));
     if (includeConfirm)
-        texts.add (CopilotPanel::actConfirmText());
+        texts.add (CopilotPanel::actConfirmText (networkCanAct));
     for (const auto& t : texts)
     {
         juce::AttributedString as;
@@ -1498,7 +1519,7 @@ void CopilotPanel::resized()
     // explainer gives its row to the list: the panel is short and the list scrolls.
     // (a pending TU LAI confirmation needs its sentence on screen, whatever the list holds)
     explainerBounds_ = (actionable_ && ! confirmPending_) ? juce::Rectangle<int>()
-                                                          : area.removeFromTop (explainerHeightFor (getWidth(), confirmPending_));
+                                                          : area.removeFromTop (explainerHeightFor (getWidth(), confirmPending_, networkCanAct_));
     if (noteDropped)
     {
         // Too narrow for the label beside the switch: one extra dim line in the explainer band.

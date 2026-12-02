@@ -802,6 +802,8 @@ private:
     bool aiUsableCached_ = false;
     int aiUsableReads_ = 0;                  // test counter: how many times copilotUsable() really ran
     juce::String actSetupSignature_;        // provider|model|base URL last seen; a change while in Act ends it (D20)
+    juce::String lastSeenSetupSignature_;   // F8: the same, for the pending confirm step (a change withdraws the question)
+    [[nodiscard]] juce::String currentSetupSignature() const;
     std::map<std::uint32_t, std::int64_t> aiNotchFirstSeenMs_;   // global nid -> first read (for age_s)
     juce::File aiLogFileOverrideForTest_;   // empty = the real session log
     [[nodiscard]] std::unique_ptr<AiSupervisor> makeAiSupervisor (std::unique_ptr<AiLauncher> launcher);

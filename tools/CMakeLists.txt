@@ -15,6 +15,9 @@ target_include_directories(HandsFreeSnapshot PRIVATE
     ${CMAKE_SOURCE_DIR}/src
 )
 
+# The staged assist-model confirm shot reads tests/fixtures/classifier-assist-fixture-v1.json.
+target_compile_definitions(HandsFreeSnapshot PRIVATE HANDSFREE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+
 # Same module set as the test target, for the same reasons documented there:
 # AudioEngine needs juce_audio_devices, Detector needs juce_dsp, and the
 # LookAndFeel and PNG writer come with juce_gui_basics/juce_graphics.

@@ -1925,3 +1925,99 @@ TEST (LlmActConsole, TheEngineLeavingAutoOrLaneMMeasuringWithdrawsAPendingConfir
     EXPECT_EQ (app.aiMode(), AiMode::Act);
     EXPECT_TRUE (panel.getActNoteTextForTest().isEmpty()) << "re-entering answers the notice";
 }
+
+// ---------------------------------------------------------------------------
+// Phase review F8 / F4.
+// ---------------------------------------------------------------------------
+TEST (LlmActConsole, AConfirmPendingForOneSetupIsWithdrawnWhenTheSetupChanges)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    MainComponent app;
+    app.setAiUsableForTest (true);
+    app.requestMode (AudioEngine::Mode::Auto);
+    auto& setup = app.getCopilotSetupPanelForTest();
+    const auto values = [] (const char* model, const char* url)
+    {
+        gui::CopilotSetupValues v;
+        v.provider = "openai_compatible"; v.model = model; v.baseUrl = url; v.consent = true;
+        return v;
+    };
+    setup.onValuesChanged (values ("m1", "http://localhost:8080/v1"));
+    app.timerCallbackForTest();
+    auto& panel = app.getCopilotPanelForTest();
+    auto& act = panel.getModeSwitchForTest().getSegmentForTest (3);
+    ASSERT_TRUE (act.isEnabled());
+
+    clickSegmentLlmAct (act);
+    ASSERT_TRUE (panel.isActConfirmPendingForTest());
+    setup.onValuesChanged (values ("m1", "http://localhost:8080/v1"));   // an edit that changes nothing
+    for (int i = 0; i < 5; ++i)
+        app.timerCallbackForTest();
+    EXPECT_TRUE (panel.isActConfirmPendingForTest()) << "the same setup: the question stands (and survives the timer)";
+
+    // A different model, address or provider while the question is open: it is withdrawn, never answered for the new one.
+    for (const auto& next : { values ("m2", "http://localhost:8080/v1"), values ("m2", "https://api.example.com/v1") })
+    {
+        clickSegmentLlmAct (act);
+        if (! panel.isActConfirmPendingForTest())
+            clickSegmentLlmAct (act);
+        ASSERT_TRUE (panel.isActConfirmPendingForTest());
+        setup.onValuesChanged (next);
+        for (int i = 0; i < 3; ++i)
+            app.timerCallbackForTest();
+        EXPECT_FALSE (panel.isActConfirmPendingForTest()) << next.model << " " << next.baseUrl;
+        panel.getActConfirmButtonForTest().onClick();   // a stale click does nothing
+        EXPECT_NE (app.aiMode(), AiMode::Act);
+    }
+}
+
+TEST (NetworkActWiring, TheTuLaiSentencesAddTheNetworkNoteOnlyWhenAnAssistModelIsLoaded)
+{
+    using P = gui::CopilotPanel;
+    const auto note = P::actNetworkNoteText();
+    EXPECT_FALSE (note.isEmpty());
+    // (U+00C3 is a real letter here -- "DA AP DUNG" -- so only the decode-failure character is checked.)
+    EXPECT_FALSE (note.containsChar ((juce::juce_wchar) 0xfffd));
+    EXPECT_TRUE (note.contains (juce::String::fromUTF8 ("\xc4\x90\xc3\x83 \xc3\x81P D\xe1\xbb\xa4NG"))) << "says where it is NOT";
+    EXPECT_TRUE (note.contains ("BY"));
+    EXPECT_EQ (P::actConfirmText (false), P::actConfirmText());
+    EXPECT_EQ (P::explainerFor (AiMode::Act, false), P::explainerFor (AiMode::Act));
+    EXPECT_FALSE (P::actConfirmText (false).contains (note));
+    EXPECT_TRUE (P::actConfirmText (true).contains (note));
+    EXPECT_TRUE (P::actConfirmText (true).startsWith (P::actConfirmText (false))) << "ONE sentence added, nothing replaced";
+    EXPECT_TRUE (P::explainerFor (AiMode::Act, true).contains (note));
+    EXPECT_FALSE (P::explainerFor (AiMode::Suggest, true).contains (note)) << "only TU LAI arms the network";
+
+    {   // the shipped (shadow) model: the text is unchanged
+        const juce::ScopedJuceInitialiser_GUI juceInit;
+        MainComponent app;
+        app.setAiUsableForTest (true);
+        app.requestMode (AudioEngine::Mode::Auto);
+        app.timerCallbackForTest();
+        ASSERT_EQ (app.networkAuthorityForTest(), CandidateClassifier::Authority::Shadow);
+        auto& panel = app.getCopilotPanelForTest();
+        clickSegmentLlmAct (panel.getModeSwitchForTest().getSegmentForTest (3));
+        ASSERT_TRUE (panel.isActConfirmPendingForTest());
+        EXPECT_EQ (panel.getExplainerTextForTest(), P::actConfirmText());
+        EXPECT_FALSE (panel.getExplainerTextForTest().contains (note));
+        panel.getActConfirmButtonForTest().onClick();
+        EXPECT_EQ (panel.getExplainerTextForTest(), P::explainerFor (AiMode::Act));
+    }
+    {   // an assist model: both the confirm step and the TU LAI explainer say it
+        AssistApp a;
+        auto& app = a.app;
+        app.timerCallbackForTest();
+        auto& panel = app.getCopilotPanelForTest();
+        clickSegmentLlmAct (panel.getModeSwitchForTest().getSegmentForTest (3));
+        ASSERT_TRUE (panel.isActConfirmPendingForTest());
+        EXPECT_EQ (panel.getExplainerTextForTest(), P::actConfirmText (true));
+        EXPECT_TRUE (panel.getExplainerTextForTest().contains (note));
+        panel.getActConfirmButtonForTest().onClick();
+        ASSERT_EQ (app.aiMode(), AiMode::Act);
+        EXPECT_EQ (panel.getExplainerTextForTest(), P::explainerFor (AiMode::Act, true));
+        // swapping the shipped model back in takes the sentence away again
+        app.loadNetworkModelForTest ([] (juce::String& error) { return makeEmbeddedCandidateClassifier (error); });
+        app.timerCallbackForTest();
+        EXPECT_FALSE (panel.getExplainerTextForTest().contains (note));
+    }
+}
