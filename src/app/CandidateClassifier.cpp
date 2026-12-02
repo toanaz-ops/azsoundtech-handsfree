@@ -148,6 +148,8 @@ struct CandidateClassifier::Impl
     std::unique_ptr<Net> net;          // heap: the model holds its weights inline
     std::array<float, kNumFeatures> offset {}, scale {};
     juce::String name;
+    CandidateClassifier::Authority authority = CandidateClassifier::Authority::Shadow;
+    float assistThreshold = 0.0f;
 };
 
 CandidateClassifier::CandidateClassifier() : impl (std::make_unique<Impl>()) {}
@@ -212,6 +214,20 @@ bool CandidateClassifier::parseWeights (const juce::String& json, Weights& out, 
     }
     w.modelName = root.getProperty ("model", juce::var()).toString();
 
+    // Lane C2: authority. Never a reason to reject the file: a missing, misspelt or
+    // invalid declaration is Shadow, which is what every model was before this lane.
+    {
+        const auto auth = root.getProperty ("authority", juce::var());
+        float thr = 0.0f;
+        if (auth.isString() && auth.toString() == "assist"
+            && numberOf (root.getProperty ("assist_threshold", juce::var()), thr)
+            && isValidAssistThreshold (thr))
+        {
+            w.authority = Authority::Assist;
+            w.assistThreshold = thr;
+        }
+    }
+
     std::vector<float> off, sc;
     if (! readVector (root, "input_offset", (std::size_t) kNumFeatures, off, error)
         || ! readVector (root, "input_scale", (std::size_t) kNumFeatures, sc, error))
@@ -255,6 +271,9 @@ bool CandidateClassifier::load (const Weights& w, juce::String& error)
     impl->offset = w.inputOffset;
     impl->scale = w.inputScale;
     impl->name = w.modelName;
+    const bool assist = w.authority == Authority::Assist && isValidAssistThreshold (w.assistThreshold);
+    impl->authority = assist ? Authority::Assist : Authority::Shadow;
+    impl->assistThreshold = assist ? w.assistThreshold : 0.0f;
     impl->net = std::move (net);
     return true;
 }
@@ -270,10 +289,20 @@ void CandidateClassifier::unload()
 {
     impl->net.reset();
     impl->name = juce::String();
+    impl->authority = Authority::Shadow;
+    impl->assistThreshold = 0.0f;
 }
 
 bool CandidateClassifier::isLoaded() const noexcept { return impl->net != nullptr; }
 const juce::String& CandidateClassifier::modelName() const noexcept { return impl->name; }
+CandidateClassifier::Authority CandidateClassifier::authority() const noexcept
+{
+    return impl->net != nullptr ? impl->authority : Authority::Shadow;
+}
+float CandidateClassifier::assistThreshold() const noexcept
+{
+    return impl->net != nullptr && impl->authority == Authority::Assist ? impl->assistThreshold : 0.0f;
+}
 
 bool CandidateClassifier::rawFeatures (const RawInput& in, std::array<float, kNumFeatures>& out) noexcept
 {

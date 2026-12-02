@@ -93,8 +93,12 @@ SEVERITY_ORDER = {"alert": 0, "warn": 1, "info": 2}
 def _by_detector(n: dict) -> bool:
     """A notch the detector placed by itself. Log schema 4 adds `author`; a record
     without one (schema 1-3) is detector-authored when its origin is `detector`,
-    exactly as before (logstats fills the effective author in)."""
-    return n["origin"] == "detector" and n.get("author", "detector") == "detector"
+    exactly as before (logstats fills the effective author in). A placement the
+    network only deepened (`nn_assist` "depth" or "memory", lane C2, decision D8) is still the
+    detector's placement: author "network" there means "starting depth changed"."""
+    if n["origin"] != "detector":
+        return False
+    return n.get("author", "detector") == "detector" or n.get("nn_assist") in ("depth", "memory")
 
 
 def _lane(n: dict) -> str:

@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include "app/AppSettings.h"
+#include "app/EmbeddedClassifier.h"
 #include "app/MainComponent.h"
 #include <az/host/HostSettings.h>
 #include "app/NotchController.h"
@@ -915,4 +916,96 @@ TEST (AiDriveRingRisk, TheLevelThePolicyReadsIsHeldFor750MsLikeTheChip)
     // No score (detection stopped / no history after a reset) is never held: fail closed.
     EXPECT_EQ (read (false, 0.0f, 4100.0), AiRingRisk::Na);
     EXPECT_EQ (read (true, 0.0f, 4200.0), AiRingRisk::Low);
+}
+
+//==============================================================================
+// Lane C2 (K1): the app arms the network only when EVERY condition holds. With the
+// shipped model (authority shadow) it never does, in any mode: 0 dB at every output.
+namespace
+{
+bool anyControllerArmed (MainComponent& app)
+{
+    bool any = false;
+    for (int slot = 0; slot < kMaxSlots; ++slot)
+        any = any || app.getControllerForTest (slot).networkActs();
+    return any;
+}
+
+bool everyControllerArmed (MainComponent& app, float threshold)
+{
+    for (int slot = 0; slot < kMaxSlots; ++slot)
+        if (! app.getControllerForTest (slot).networkActs()
+            || std::abs (app.getControllerForTest (slot).networkAssistThreshold() - threshold) > 1.0e-6f)
+            return false;
+    return true;
+}
+} // namespace
+
+TEST (NetworkActWiring, TheShippedModelCanNeverArmTheNetworkInAnyModeOrEngineState)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    MainComponent app;
+    EXPECT_EQ (app.networkAuthorityForTest(), CandidateClassifier::Authority::Shadow);
+    EXPECT_EQ (app.networkCeilingForTest(), AiMode::Shadow);
+
+    for (const auto engine : { AudioEngine::Mode::Auto, AudioEngine::Mode::Bypass, AudioEngine::Mode::Soundcheck })
+    {
+        app.requestMode (engine);
+        for (const auto mode : { AiMode::Off, AiMode::Shadow, AiMode::Suggest, AiMode::Act })
+        {
+            app.setAiMode (mode);
+            app.tickAiForTest();
+            EXPECT_FALSE (anyControllerArmed (app)) << (int) engine << " / " << (int) mode;
+        }
+    }
+    EXPECT_EQ (app.sessionHeaderForTest()["nn_authority"].toString(), "shadow");
+}
+
+TEST (NetworkActWiring, AnAssistModelArmsOnlyInActAndAutoAndNotWhileMeasuring)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    MainComponent app;
+    const auto file = juce::File (juce::String (HANDSFREE_SOURCE_DIR))
+                          .getChildFile ("tests/fixtures/classifier-assist-fixture-v1.json");
+    const auto json = file.loadFileAsString();
+    ASSERT_FALSE (json.isEmpty());
+    app.loadNetworkModelForTest ([&json] (juce::String& error)
+    {
+        auto c = std::make_unique<CandidateClassifier>();
+        return c->loadFromJson (json, error) ? std::move (c) : nullptr;
+    });
+    ASSERT_EQ (app.networkAuthorityForTest(), CandidateClassifier::Authority::Assist);
+    EXPECT_EQ (app.networkCeilingForTest(), AiMode::Act) << "an assist model lifts the network's ceiling";
+    EXPECT_EQ (app.sessionHeaderForTest()["nn_authority"].toString(), "assist");
+
+    app.requestMode (AudioEngine::Mode::Auto);
+    for (const auto mode : { AiMode::Off, AiMode::Shadow, AiMode::Suggest })
+    {
+        app.setAiMode (mode);
+        EXPECT_FALSE (anyControllerArmed (app)) << (int) mode << ": below Act the network does not act";
+    }
+
+    app.setAiMode (AiMode::Act);
+    EXPECT_TRUE (everyControllerArmed (app, 0.9f)) << "Act + assist + AUTO arms every slot at the model's threshold";
+
+    app.requestMode (AudioEngine::Mode::Bypass);
+    EXPECT_FALSE (anyControllerArmed (app)) << "BYPASS disarms at once";
+    app.requestMode (AudioEngine::Mode::Soundcheck);
+    EXPECT_FALSE (anyControllerArmed (app)) << "SOUNDCHECK disarms at once";
+    app.requestMode (AudioEngine::Mode::Auto);
+    EXPECT_TRUE (everyControllerArmed (app, 0.9f));
+
+    app.setSoundcheckLockForTest (MainComponent::SoundcheckLock::Measuring);
+    EXPECT_FALSE (anyControllerArmed (app)) << "lane M measuring disarms";
+    app.setSoundcheckLockForTest (MainComponent::SoundcheckLock::None);
+    EXPECT_TRUE (everyControllerArmed (app, 0.9f));
+
+    app.setAiMode (AiMode::Suggest);
+    EXPECT_FALSE (anyControllerArmed (app)) << "leaving Act disarms";
+
+    // Replacing the model with the shipped one locks it again.
+    app.setAiMode (AiMode::Act);
+    app.loadNetworkModelForTest ([] (juce::String& error) { return makeEmbeddedCandidateClassifier (error); });
+    EXPECT_EQ (app.networkAuthorityForTest(), CandidateClassifier::Authority::Shadow);
+    EXPECT_FALSE (anyControllerArmed (app));
 }

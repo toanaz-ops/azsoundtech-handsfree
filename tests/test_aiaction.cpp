@@ -661,3 +661,49 @@ TEST (AiLog, ProposalAndDecisionLinesCarrySlotAndTheLocalNid)
     AiProposal none;   // no_action addresses no notch: no slot either
     EXPECT_FALSE (MainComponent::aiProposalEventToVar (7, none).hasProperty ("slot"));
 }
+
+// Lane C2: `nn_assist: "depth"` is written exactly when the network deepened the
+// placement, on a scored Set and nowhere else.
+TEST (NotchEventToVar, NnAssistOnlyWhenTheNetworkDeepenedTheStart)
+{
+    using Ev = NotchController::NotchEvent;
+    Ev e;
+    e.kind = Ev::Kind::Set;
+    e.hasScore = true;
+    e.nid = 5;
+
+    EXPECT_FALSE (MainComponent::notchEventToVarForTest (e).hasProperty ("nn_assist")) << "absent, not null or false";
+
+    e.nnAssistDepth = true;
+    e.author = Author::Network;
+    e.hasNnScore = true;
+    e.nnScore = 0.97f;
+    const auto v = MainComponent::notchEventToVarForTest (e);
+    EXPECT_EQ (v["nn_assist"].toString(), "depth");
+    EXPECT_EQ (v["author"].toString(), "network");
+    EXPECT_EQ (v["origin"].toString(), "detector") << "the origin is still the detector";
+    EXPECT_TRUE (v.hasProperty ("nn_score"));
+    const auto parsed = juce::JSON::parse (juce::JSON::toString (v, true));
+    EXPECT_EQ (parsed["nn_assist"].toString(), "depth") << "survives the text round trip of the log";
+
+    // Review fix: the start came from a room-memory entry the network earned.
+    e.nnAssistMemory = true;
+    e.nnAssistDepth = false;
+    const auto mem = MainComponent::notchEventToVarForTest (e);
+    EXPECT_EQ (mem["nn_assist"].toString(), "memory");
+    EXPECT_EQ (mem["author"].toString(), "network");
+    EXPECT_EQ (juce::JSON::parse (juce::JSON::toString (mem, true))["nn_assist"].toString(), "memory");
+    e.nnAssistDepth = true;   // both set: "depth" wins, the value is single
+    EXPECT_EQ (MainComponent::notchEventToVarForTest (e)["nn_assist"].toString(), "depth");
+    e.nnAssistMemory = false;
+
+    // A Set without the flag, and the other kinds, never carry it.
+    e.nnAssistDepth = false;
+    EXPECT_FALSE (MainComponent::notchEventToVarForTest (e).hasProperty ("nn_assist"));
+    for (const auto kind : { Ev::Kind::Clear, Ev::Kind::Retune })
+    {
+        Ev other;
+        other.kind = kind;
+        EXPECT_FALSE (MainComponent::notchEventToVarForTest (other).hasProperty ("nn_assist"));
+    }
+}

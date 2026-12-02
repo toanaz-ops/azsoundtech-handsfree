@@ -106,7 +106,7 @@ chạy bình thường, chỉ là không có file để gửi.
 Hiện tại mô hình đó là **CHƯA HUẤN LUYỆN** (`untrained-fixture-v1`, trọng số ngẫu nhiên) nên
 con số **chưa có ý nghĩa gì**: nó chỉ chứng minh phần suy luận chạy ổn trên máy của bạn. Nó
 **không bao giờ** ảnh hưởng notch hay âm thanh (chạy ở chế độ "bóng": chỉ ghi, không
-quyết định), không hiện trên màn hình, và không có gì rời khỏi máy. Mô hình thật chỉ có
+quyết định — đó là quyền `shadow` của model chưa huấn luyện này; chỉ một model thật qua cổng `assist` mới có thể làm sâu độ sâu khởi điểm của notch, xem lane C2 ở mục AI bên dưới), không hiện trên màn hình, và không có gì rời khỏi máy. Mô hình thật chỉ có
 sau khi đủ dữ liệu GOOD/FALSE từ các buổi chạy.
 
 ## Soundcheck đo chủ động — nút `ĐO` (1.3.0)
@@ -306,6 +306,17 @@ Không đổi gì ở phần xử lý âm thanh: mức ra không đổi.
 | `BÓNG` (mặc định) | Mạng nơ-ron chấm điểm từng ứng viên và ghi vào log. | không đổi |
 | `GỢI Ý` | Thêm: AI (LLM, dùng khoá của bạn) tự xem buổi diễn khi có sự kiện và **đề xuất**. | không đổi |
 | `TỰ LÁI` | AI tự áp dụng. **Chưa có ở bản này** — nấc bị khoá, cạnh công tắc ghi `TỰ LÁI: bản sau`. | — |
+
+**Mạng nơ-ron và độ sâu khởi điểm (lane C2 — khoá, 0 dB trong bản này).** Khi mạng nơ-ron có model **thật** qua
+cổng `assist` (≥ 60 dòng giữ lại, ≥ 95 % trong đó là hú thật — chưa có model nào, vì chưa có đủ nhãn thật), nó được
+phép làm đúng một việc ở nấc `TỰ LÁI`: với notch mà **detector đã quyết đặt** và đã đủ điểm xác nhận, nếu mạng rất
+chắc đó là hú thật thì notch bắt đầu ở bậc −12 dB thay vì −6 dB. Tập notch, tần số, Q, thời điểm đặt không đổi;
+mạng không bao giờ đặt thêm hay chặn một notch; không bao giờ sâu hơn trần của bạn; không đụng notch của
+Soundcheck; chỉ có hiệu lực ở AUTO. Mức đổi tối đa là 6 dB sâu hơn trong ít nhất 300 ms đầu (sau đó bộ thang vẫn tự
+đào tiếp như cũ), và notch sống lâu thêm khoảng 10 giây mỗi bậc thêm. Notch như vậy mang `N` ở cột `BY`
+(`N>D` nếu detector đào thêm sau đó) và dòng log có `nn_assist: "depth"`. **Model đi kèm là `untrained-fixture-v1` với
+quyền `shadow`, nên ở bản này cơ chế này không bao giờ bật, ở mọi nấc.** Muốn có model thật, team test cần bấm
+`GOOD` / `FALSE` trên các notch và gửi lại log — xem `installer/TESTER-NOTES.md`.
 
 **Bản này không để AI đụng vào notch.** Mọi đề xuất chỉ để xem (nhãn `ĐỀ XUẤT chỉ xem ở bản này`); nút
 `ÁP DỤNG` bị khoá, chỉ có `BỎ` và `BỎ HẾT`. Mức ra không đổi ở bất kỳ nấc nào.

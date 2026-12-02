@@ -888,7 +888,7 @@ mỗi dòng một object JSON có `t` (ms từ lúc mở app) và `ev`. Giữ 30
 
 | `ev` | Khi nào | Mang gì |
 |---|---|---|
-| `session_start` | mở app, sau khi mở device | phiên bản app, OS, device, sample rate, buffer, cấu hình 8 slot (`width`, kênh, `linked`); `log_schema` (hiện **3**; log không có trường này là bản 1); `nn_model` + `nn_feature_set` của bộ phân loại chạy bóng (vắng khi không nạp được model) |
+| `session_start` | mở app, sau khi mở device | phiên bản app, OS, device, sample rate, buffer, cấu hình 8 slot (`width`, kênh, `linked`); `log_schema` (hiện **3**; log không có trường này là bản 1); `nn_model` + `nn_feature_set` + `nn_authority` (`shadow` / `assist`, C2) của bộ phân loại (vắng khi không nạp được model) |
 | `mode` | ngay sau `session_start` (mode lúc mở phiên), rồi mỗi lần bấm Bypass / Auto / Soundcheck | `mode` |
 | `tuning` | đổi DETECTION toàn cục (`slot: -1`) hoặc tuning riêng của slot | `rise_ms`, `persist`, `q`, `depth_db`, `thr` |
 | `notch_set` | detector đặt notch, hoặc notch từ preset / tay | slot, làn, index, Hz, Q, depth, `origin`; với detector thêm điểm số tách trục (`p_norm`, `rise`, `novelty`, `penalty`, `asymmetry`) và `ctx`: phổ 1025 bin lúc quyết định (`now`), phổ mà trục rise đã so (`ref`, kèm `ref_age_ms`), phổ làn kia cùng vòng (`other_lane_now`); `nn_score` (lane C1b, 0..1, 3 chữ số có nghĩa) chỉ với notch detector và chỉ khi bộ phân loại có ý kiến — **vắng, không bao giờ là 0**, khi không có |
@@ -915,7 +915,7 @@ hai số lệch nhau đúng bằng thời gian tap chết, và đó là hành vi
 `FALSE` vừa ghi nhãn vừa xóa notch (đó là điều người vận hành muốn — D-2); `GOOD` chỉ ghi
 nhãn. `ref` là **đúng frame scorer đã so** (mới nhất có tuổi ≥ 0,45 × rise), không phải
 frame tra lại theo `rise_ms` (D-7). Tóm tắt một file: `python tools/logstats.py <file>`.
-Lane C (huấn luyện model THẬT) mở khi có ≥ 300 verdict từ ≥ 3 session. Từ lane C1b app đã chạy bóng một model **chưa huấn luyện** (`nn_model: untrained-fixture-v1`): `nn_score` vô nghĩa cho tới khi model thật được huấn luyện từ log; không đọc nó như xác suất hú, và nó không chạm quyết định notch nào.
+Lane C (huấn luyện model THẬT) mở khi có ≥ 300 verdict từ ≥ 3 session. Từ lane C1b app đã chạy bóng một model **chưa huấn luyện** (`nn_model: untrained-fixture-v1`): `nn_score` vô nghĩa cho tới khi model thật được huấn luyện từ log; không đọc nó như xác suất hú, và với quyền `shadow` của model này nó không chạm quyết định notch nào (C2: chỉ một model có quyền `assist` mới đào sâu được độ sâu khởi điểm, mục 7.1b).
 
 **Kích thước.** Một dòng `notch_set` có `ctx` là dòng nặng nhất: trên slot stereo nó mang
 ba mảng 1025 bin (`now`, `ref`, `other_lane_now`) → **đo được 19,5–19,7 KB/dòng** (log thật
@@ -934,6 +934,38 @@ tập giữ lại ≥ 60 hàng, ≥ 30 mỗi nhãn, từ ≥ 2 session; AUC ≥ 
 nhúng trong app (đúng các file CMake nhúng) không phải `untrained-*` mà thiếu báo cáo đạt cổng cạnh nó; máy không có Python thì test này trượt, không bỏ qua. Hôm nay **không có** model nào qua cổng: app vẫn chạy bóng một model chưa huấn
 luyện, nên không gì ở đây đổi âm thanh (0 dB). Qua cổng cũng chỉ là "được nhúng để chạy bóng với score có nghĩa", chưa phải quyền quyết
 định notch. Tập tổng hợp để thử đường ống không bao giờ qua cổng. Hướng dẫn chạy: `tools/nn/README.md`; thiết kế: spec lane C1 §8.
+
+### 7.1b Mạng nơ-ron chỉ làm sâu độ sâu khởi điểm (lane C2, núm K1 — khoá, 0 dB trong bản phát hành)
+
+Thiết kế: spec `ai-drive-design` §4. Quyền của model nằm trong chính file trọng số: `"authority": "shadow" | "assist"`
+và `"assist_threshold"` (0,5 – 1,0). Thiếu, sai chính tả, NaN, ngoài miền → `shadow`; `CandidateClassifier` không
+bao giờ cấp nhiều hơn file ghi rõ và hợp lệ. Model nhúng (`untrained-fixture-v1`) không có hai trường này và có sha
+được ghim, nên luôn là `shadow`. `assist` chỉ do `tools/nn/export_assist.py` ghi, sau khi `gate.py --for assist`
+đạt (D5: trên các session giữ lại, ≥ 60 dòng mạng sẽ boost và ≥ 95 % trong đó là hú thật; cổng shadow cũ vẫn phải
+đạt, không ngưỡng nào bị nới; dữ liệu thật). Test ctest `nn_embedded_model_gate` đánh rớt mọi model nhúng ghi
+`assist` mà thiếu báo cáo assist khớp sha, và mọi model `untrained-*` / `synthetic-*` ghi `assist`.
+
+Trong app, `MainComponent::refreshNetworkActs()` tính `networkMayAct = (chế độ AI yêu cầu = TỰ LÁI) && model có
+quyền assist && engine ở AUTO && lane M không đang đo` và gọi `NotchController::setNetworkActs (bool, float)` cho
+từng slot — mỗi lần đổi chế độ AI, đổi mode engine, đổi trạng thái lane M, và mỗi tick. Đó là **một atomic float
+relaxed** (−1 = tắt) và là thứ AI duy nhất đường detector đọc. Trong `placeConfirmed`, lời gọi `shadowScore` ở
+điểm B được dời lên trên bước chọn độ sâu; bước 2b: nếu `networkActs && origin == Detector && nn >= ngưỡng &&
+score_detector >= kConfirmScore` thì `depthDb = min(depthDb, -12)`. Sau đó vẫn là các bước cũ: trí nhớ phòng
+(chỉ làm sâu thêm), `max(depthDb, trần)`, và ghi đè của Soundcheck luôn là bước cuối. Khi (và chỉ khi) kết quả sâu
+hơn thật so với không có bước 2b, notch được ghi `Author::Network` (Origin vẫn Detector) và dòng log `notch_set`
+có `nn_assist: "depth"`; `session_start` có `nn_authority`.
+
+Chứng minh bằng test (`NetworkAct.*`): mạng ép ra "không hú" thì lệnh và sự kiện y hệt không có classifier; mạng ép ra
+"hú" bật quyền thì sau **mỗi block** tập (làn, index, Hz) đang sống y hệt, không notch nào nông hơn, có ít nhất một
+block sâu hơn; trần −6 → không đổi và không ghi công cho mạng, trần −10 → dừng ở −10, không −12; Soundcheck không bị
+đụng; boost chỉ thêm đúng một bậc nhả (~10 s); model nhúng không bao giờ bật được ở mọi chế độ AI. Phạm vi: vòng hở
+(tín hiệu bơm vào), vòng kín thuộc về buổi nghe alpha. **Biết rõ:** trí nhớ phòng ghi độ sâu sâu nhất
+của notch lúc nhả, nên một notch được boost lên −12 rồi tự nhả sẽ khiến một lần hú lại ở đúng bin đó trong 5 phút
+bắt đầu ở −12 kể cả khi mạng đã tắt. Độ sâu đó không đổi (chỉ làm sâu thêm, trong trần), nhưng **ghi công** đã sửa: mục
+trí nhớ mang cờ `networkBoosted` (đặt khi notch nhả do mạng đào sâu, đi theo độ sâu thắng ở lần gộp), và lần đặt lại
+sâu hơn nhờ mục đó được ghi `author: network` + `nn_assist: "memory"` thay vì `detector` trơn, để `logstats` / `copilot`
+/ `dataset` không đọc độ sâu của mạng như bằng chứng của detector; ghi ở D15 mục 9. K2 (xác nhận sớm một block) **không
+làm** — lợi ≤ ~21 ms và có thể sinh notch detector không đặt.
 
 ### 7.2 Log schema 4, tác giả notch và AI giám sát (lane L3a — 0 dB)
 
@@ -958,11 +990,15 @@ và `NotchCommand` xuống audio thread không đổi. Quy tắc gán: detector 
 | `ai_decision` | đề xuất bị từ chối, bị bỏ, hết hạn, hoặc cũ | `gen`, `slot`, `nid`, `tool`, `decision`, `refusal` (khi bị từ chối), `reason` (khi hết hạn vì không còn đúng hoặc bị thay thế) |
 
 `tools/logstats.py`, các luật của `copilot.py` và `tools/nn/dataset.py` chỉ tính thứ detector tự làm: dòng có
-`author` khác `detector` bị loại khỏi các luật đếm notch và khỏi tập huấn luyện (đếm riêng). Log schema 1–3 đọc
-y như trước.
+`author` khác `detector` bị loại khỏi các luật đếm notch và khỏi tập huấn luyện (đếm riêng). **Ngoại lệ (C2, D8):**
+một `notch_set` có `author: "network"` kèm `nn_assist: "depth"` (hoặc `"memory"`: độ sâu khởi điểm lấy từ trí nhớ phòng mà một
+notch do mạng đào sâu đã để lại) vẫn là notch detector chọn (mạng chỉ làm sâu bậc đầu):
+nó vẫn thành một hàng huấn luyện gắn `"nn_assist": true` (manifest đếm riêng `nn_assist_rows`), vẫn tính là notch
+của detector trong `copilot.py`, nhưng độ sâu khởi điểm của nó không được coi là bằng chứng "chạm trần" — chỉ độ sâu
+detector tự đào sau đó mới tính. Log schema 1–3 đọc y như trước.
 
 **Chế độ.** `AiMode { off, shadow, suggest, act }` lưu trong settings; `act` đã lưu bị hạ về `suggest` mỗi lần
-mở app. Mỗi tay lái bị kẹp ở trần của nó: ở pha này LLM tối đa `suggest`, mạng nơ-ron tối đa `shadow`. `off`
+mở app. Mỗi tay lái bị kẹp ở trần của nó: ở pha này LLM tối đa `suggest`, mạng nơ-ron tối đa `shadow` (C2: trừ khi model nạp có quyền `assist`, khi đó `act`; model nhúng thì không bao giờ — mục 7.1b; nấc `TỰ LÁI` trên giao diện vẫn khoá). `off`
 dừng cả việc chấm điểm bóng (`NotchController::setShadowScoringEnabled`, một atomic chỉ chặn lời gọi chấm điểm
 và các trường `nn_*` trong log).
 

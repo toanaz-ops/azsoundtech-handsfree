@@ -2,8 +2,10 @@
 // the AI mode switch and the notch "author" tag.
 //
 // Both are ATTRIBUTION / GATING data only. Nothing in the detector, the
-// scorer or the notch ladder reads either of them for a decision -- phase L3a
-// changes the audio by exactly 0 dB at every output. Header-only, no JUCE.
+// scorer or the notch ladder reads `Author`; the mode reaches the detector only
+// through NotchController::setNetworkActs (lane C2), which stays disarmed for any
+// model without authority "assist" -- so the shipped build changes the audio by
+// exactly 0 dB at every output. Header-only, no JUCE.
 
 #pragma once
 
@@ -40,6 +42,25 @@ enum class AiMode : std::uint8_t { Off, Shadow, Suggest, Act };
 [[nodiscard]] constexpr AiMode effectiveAiMode (AiMode requested, AiMode ceiling) noexcept
 {
     return (std::uint8_t) requested < (std::uint8_t) ceiling ? requested : ceiling;
+}
+
+// Lane C2 (spec section 2): the network's own ceiling. Shadow (score and log only)
+// unless the loaded model carries `assist` authority, which only a model that
+// passed `tools/nn/gate.py --for assist` can. The shipped model never does.
+[[nodiscard]] constexpr AiMode networkAiCeiling (bool modelMayAssist) noexcept
+{
+    return modelMayAssist ? AiMode::Act : AiMode::Shadow;
+}
+
+// May the network deepen a detector placement's starting depth RIGHT NOW? Every
+// condition must hold: the operator asked for Act, the model has assist authority
+// (so the ceiling above lets Act through), the engine is in AUTO (not BYPASS, not
+// SOUNDCHECK) and lane M is not measuring. Pure, so the whole table is a test.
+[[nodiscard]] constexpr bool networkMayAct (AiMode requested, bool modelMayAssist,
+                                            bool engineIsAuto, bool laneMMeasuring) noexcept
+{
+    return modelMayAssist && engineIsAuto && ! laneMMeasuring
+           && effectiveAiMode (requested, networkAiCeiling (modelMayAssist)) == AiMode::Act;
 }
 
 // Who is responsible for a notch's existence or last change. Attribution only;

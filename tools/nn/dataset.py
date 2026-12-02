@@ -7,7 +7,11 @@ Standard library only.
 
 Writes OUT_DIR/dataset.jsonl (one row per detector-origin notch_set that has a
 verdict; log schema 4: only when its `author` is absent or "detector" -- placements
-authored by network / llm / human are counted in `skipped_other_author`, never rows),OUT_DIR/candidates.jsonl (candidate_features lines: UNLABELLED, never
+authored by network / llm / human are counted in `skipped_other_author`, never rows --
+EXCEPT a placement the detector chose whose starting depth the network deepened
+(`author` "network" with `nn_assist` "depth" or "memory", lane C2, decision D8): that one is a
+detector decision and a real label, so it is kept, tagged `"nn_assist": true` on its row,
+and counted apart in `nn_assist_rows`), OUT_DIR/candidates.jsonl (candidate_features lines: UNLABELLED, never
 used for training) and OUT_DIR/manifest.json (counts, drop reasons, sha256).
 
 How a row is rebuilt (every field of CandidateClassifier::RawInput):
@@ -283,7 +287,7 @@ def _finish_row(inp):
 # Set events of one linked placement (the `scored` event). `t` and `lane` differ.
 PLACEMENT_KEYS = ("slot", "index", "hz", "q", "depth_db", "origin", "confirmed_lane", "score",
                   "peakiness", "p_norm", "rise", "novelty", "penalty", "asymmetry",
-                  "persist_needed", "thr", "rise_ratio", "lr_ratio", "nn_score", "author")
+                  "persist_needed", "thr", "rise_ratio", "lr_ratio", "nn_score", "author", "nn_assist")
 # (`nid` is deliberately NOT a placement key: the two lanes of one linked placement
 # are two notches with two ids. `author` is constant (null) on schema 1-3 logs, so
 # the grouping of an old log is unchanged.)
@@ -294,6 +298,16 @@ def _detector_authored(e):
     (schema 1-3) or exactly "detector" (schema 4)."""
     a = e.get("author")
     return a is None or a == "detector"
+
+
+def _nn_assisted(e):
+    """True for a notch_set line the detector placed and the network only deepened
+    (lane C2, K1): author "network" AND nn_assist "depth" (the network deepened the
+    start) or "memory" (the start came from a room-memory entry a network-deepened
+    notch had earned). Which notch, where and when is still the detector's decision,
+    so the label is usable (decision D8); the row is tagged so a later training run
+    can drop or weight it."""
+    return e.get("author") == "network" and e.get("nn_assist") in ("depth", "memory")
 
 
 def _placement_key(e):
@@ -357,7 +371,7 @@ def build_session(events, session_id):
         # missing `author` is a schema 1-3 detector-origin line: kept. Counted
         # apart from `dropped` so the reason is not lost among the other drops;
         # only placements that would otherwise be rows are counted.
-        if any(not _detector_authored(ge) for ge, _ in group):
+        if any(not (_detector_authored(ge) or _nn_assisted(ge)) for ge, _ in group):
             skipped_other_author += 1
             continue
         inp, why = raw_input_from_notch_set(e)
@@ -374,6 +388,8 @@ def build_session(events, session_id):
         nn = _num(e.get("nn_score"))
         if nn is not None and math.isfinite(nn):
             row["nn_score"] = nn
+        if any(_nn_assisted(ge) for ge, _ in group):
+            row["nn_assist"] = True
         rows.append(row)
 
     cand_rows, cand_drops = [], {}
@@ -406,6 +422,7 @@ def build_session(events, session_id):
         "label0": sum(1 for r in rows if r["label"] == 0),
         "dropped": dict(sorted(drops.items())),
         "skipped_other_author": skipped_other_author,
+        "nn_assist_rows": sum(1 for r in rows if r.get("nn_assist")),
         "candidates": len(cand_rows),
         "candidates_dropped": dict(sorted(cand_drops.items())),
     }
@@ -478,6 +495,7 @@ def build_dataset(paths, out_dir):
         "duplicate_sessions": dict(sorted(duplicates.items())),
         "dropped": dict(sorted(drops.items())),
         "skipped_other_author": sum(s["skipped_other_author"] for s in sessions),
+        "nn_assist_rows": sum(s["nn_assist_rows"] for s in sessions),
         "sessions": sessions,
     }
     with open(os.path.join(out_dir, "manifest.json"), "w", encoding="utf-8", newline="\n") as fh:
@@ -532,6 +550,8 @@ def main(argv):
         print("dropped %s" % m["dropped"])
     if m["skipped_other_author"]:
         print("skipped (placement authored by network / llm / human) %d" % m["skipped_other_author"])
+    if m["nn_assist_rows"]:
+        print("rows whose depth the network boosted (kept, tagged nn_assist) %d" % m["nn_assist_rows"])
     if m["duplicate_sessions"]:
         print("duplicate logs skipped %s" % m["duplicate_sessions"])
     print("dataset_sha256 %s" % m["dataset_sha256"])

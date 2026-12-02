@@ -11,9 +11,15 @@
 
 namespace
 {
-const juce::File kRealAppData ("C:/RealUser/AppData/Roaming");
-const juce::File kRealDocs ("C:/RealUser/Documents");
-const juce::String kProfile ("C:/Tmp/profile-x");
+// "C:/..." is a relative path on Linux; the profile must be absolute there.
+#if JUCE_WINDOWS
+#define DR_TEST_ROOT "C:/"
+#else
+#define DR_TEST_ROOT "/"
+#endif
+const juce::File kRealAppData (DR_TEST_ROOT "RealUser/AppData/Roaming");
+const juce::File kRealDocs (DR_TEST_ROOT "RealUser/Documents");
+const juce::String kProfile (DR_TEST_ROOT "Tmp/profile-x");
 }
 
 TEST (DataRoot, UnsetUsesRealPaths)

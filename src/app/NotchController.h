@@ -310,10 +310,22 @@ public:
         float lrRatio = 0.0f;
         // Lane C1b (shadow): the candidate classifier's opinion on this
         // placement. Detector-origin placements only, and only when a
-        // classifier is loaded AND had an opinion. NOTHING reads it for a
-        // decision -- it exists to be written to the session log.
+        // classifier is loaded AND had an opinion. It is written to the session
+        // log, and (lane C2) read by ONE decision: step 2b of placeConfirmed, only
+        // while setNetworkActs armed the network, which needs an assist model.
         bool  hasNnScore = false;
         float nnScore = 0.0f;
+        // Lane C2 (K1): true when the network deepened this placement's STARTING
+        // depth (the notch is the detector's, only the first rung moved). Set
+        // events only; logged as nn_assist: "depth" and mirrored in `author`
+        // (Author::Network). Never true unless setNetworkActs armed the network.
+        bool  nnAssistDepth = false;
+        // Lane C2 (K1, review fix): true when the starting depth came out deeper
+        // because the room memory handed back a depth that a network-deepened
+        // notch had earned (see MemoryEntry::networkBoosted). Logged as
+        // nn_assist: "memory", author Network. Mutually exclusive with
+        // nnAssistDepth. ATTRIBUTION ONLY: the depth is what it would have been.
+        bool  nnAssistMemory = false;
         std::shared_ptr<const SpectralContext> ctx;   // null unless hasScore
     };
     using EventSink = std::function<void (const NotchEvent&)>;
@@ -367,7 +379,8 @@ public:
     // thread STOPPED, message thread. One instance per controller, NEVER
     // shared (CandidateClassifier::score() writes scratch state). nullptr =
     // no classifier. The classifier changes NOTHING but the score carried on
-    // CandidateRecord / NotchEvent.
+    // CandidateRecord / NotchEvent -- unless setNetworkActs() armed it (lane C2),
+    // which only a model with authority assist can cause.
     void setCandidateClassifier (std::unique_ptr<CandidateClassifier> classifier);
     bool hasCandidateClassifier() const { return classifier_ != nullptr; }
 
@@ -393,9 +406,24 @@ public:
         { return classifier_ != nullptr ? shadowScore (in) : std::nullopt; }
     // Lane L3a: false = the shadow classifier is never asked (AI mode Off), so
     // no nn_score is produced or logged. Thread-safe, relaxed, default true.
-    // Never read by any placement / ladder / release decision.
+    // Lane C2: with scoring off there is no score, so the network cannot act
+    // either (AI mode Off). Not otherwise read by any placement / ladder decision.
     void setShadowScoringEnabled (bool enabled) noexcept { shadowScoringEnabled_.store (enabled, std::memory_order_relaxed); }
     bool shadowScoringEnabled() const noexcept { return shadowScoringEnabled_.load (std::memory_order_relaxed); }
+
+    // Lane C2 (K1, docs/superpowers/specs/2026-11-09-ai-drive-design.md section 4).
+    // Arms the network to deepen the STARTING depth of a detector placement to the
+    // second ladder rung (-12 dB) when its score is >= `threshold` and the
+    // placement's own detector score is >= kConfirmScore. This one relaxed atomic
+    // is the ONLY AI state the detector path reads. Safe from any thread. `acts`
+    // false, or a threshold that is NaN or outside
+    // [CandidateClassifier::kMinAssistThreshold, kMaxAssistThreshold], disarms it.
+    // The network never vetoes, never places, never reaches below the ceiling
+    // (the existing max() still runs after it) and never touches a Soundcheck
+    // placement. Default: disarmed.
+    void setNetworkActs (bool acts, float threshold) noexcept;
+    bool  networkActs() const noexcept { return networkAssistThreshold_.load (std::memory_order_relaxed) >= 0.0f; }
+    float networkAssistThreshold() const noexcept;   // 0 when disarmed
     bool modelMutexIsFreeForTest();                  // try_lock + unlock
     void failNextSetNotchOnLaneForTest (int lane);   // -1 = off
     // Lane L3a, TEST ONLY: places a Detector-origin notch tagged with `author`,
@@ -495,10 +523,10 @@ public:
     double liveMsForTest() const;
     // TEST SEAMS (review 2026-11-09 LOW-4): write one room-memory entry, count
     // the live entries of a lane.
-    void rememberReleaseForTest (int lane, double hz, double deepestDb)
+    void rememberReleaseForTest (int lane, double hz, double deepestDb, bool networkBoosted = false)
     {
         const std::lock_guard<std::mutex> lock (modelMutex_);
-        rememberReleaseLocked (lane, hz, deepestDb, false);
+        rememberReleaseLocked (lane, hz, deepestDb, false, networkBoosted);
     }
     [[nodiscard]] int memoryEntryCountForTest (int lane) const
     {
@@ -687,6 +715,13 @@ private:
         double deepestDb   = 0.0;
         double clearedAtMs = 0.0;
         bool   used        = false;   // false == empty slot
+        // Lane C2 attribution (NOT policy: no depth, clamp or timing reads it).
+        // True when `deepestDb` was earned by a notch whose start the network
+        // deepened. A re-placement that comes out deeper because of this entry is
+        // logged as network-originated (nn_assist "memory") so the offline tools
+        // do not count the network's depth as detector evidence. Follows the value
+        // that wins the "deeper of the two" merge; a tie takes the newer notch's.
+        bool   networkBoosted = false;
     };
 
     // modelMutex_ HELD. Records what `frequencyHz` needed. `bothLanes` writes
@@ -694,13 +729,17 @@ private:
     // An existing entry for the SAME frequency is merged rather than
     // duplicated -- both lanes of a linked pair clear in the same tick and
     // would otherwise each write twice.
-    void   rememberReleaseLocked (int lane, double frequencyHz, double deepestDb, bool bothLanes);
+    void   rememberReleaseLocked (int lane, double frequencyHz, double deepestDb, bool bothLanes,
+                                  bool networkBoosted = false);
     // modelMutex_ HELD. The remembered depth for (lane, bin), CONSUMING the
     // entry -- one use only, and the slot is emptied so the ring can reuse it.
     // NaN when nothing matched. Bin equality is exact (Q10): one bin away is a
     // new howl. The caller may only ever DEEPEN a placement with the result
     // (Q14) -- see placeConfirmed step 3.
-    double takeRememberedDepthLocked (int lane, double frequencyHz, double binWidthHz, bool bothLanes);
+    // `networkBoosted` (optional out): the attribution flag of the entry that decided
+    // the returned depth (a tie of depths is network-boosted only if both are).
+    double takeRememberedDepthLocked (int lane, double frequencyHz, double binWidthHz, bool bothLanes,
+                                      bool* networkBoosted = nullptr);
     void   clearRoomMemoryLocked();
     // The ceiling this notch obeys: its own, or the LIVE slider for a Detector
     // notch (whose ceilingDb is NaN). Read fresh every tick, so lowering the
@@ -891,8 +930,11 @@ private:
     // Read-only: scores one candidate and times the call. nullopt = no opinion.
     std::optional<float> shadowScore (const CandidateClassifier::RawInput& in);
     // Lane L3a: AI mode Off. Gates ONLY the two shadowScore call sites (and so
-    // the nn_* log fields). Relaxed: no decision reads it.
+    // the nn_* log fields, and -- lane C2 -- the score step 2b would read).
     std::atomic<bool> shadowScoringEnabled_ { true };
+    // Lane C2: the armed threshold, or -1 = disarmed. ONE atomic, so the detector
+    // can never see "armed" with a stale threshold.
+    std::atomic<float> networkAssistThreshold_ { -1.0f };
     void publishNnStats();
     std::atomic<int> failSetNotchLaneForTest_ { -1 };
     // Lane G seam (M-6): forces {frameScoreValid_, frameMaxScore_} for the

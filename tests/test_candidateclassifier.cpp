@@ -358,3 +358,148 @@ TEST (CandidateClassifierLoad, ExportedTrainedModelLoadsAndMatchesPythonReferenc
                  cases->size(), stereo, worst, tol);
     EXPECT_LE (worst, tol);
 }
+
+// ---------------------------------------------------------------------------
+// Lane C2: the weights file `authority` and `assist_threshold`. The class
+// never grants more than the file plainly and validly asks for; every doubtful
+// case is Shadow and the model still loads and scores exactly as before.
+namespace
+{
+juce::String withAuthority (const juce::var& authority, const juce::var& threshold, bool dropAuthority = false,
+                            bool dropThreshold = false)
+{
+    juce::var root;
+    EXPECT_TRUE (juce::JSON::parse (weightsJson(), root).wasOk());
+    auto* o = root.getDynamicObject();
+    if (! dropAuthority)
+        o->setProperty ("authority", authority);
+    if (! dropThreshold)
+        o->setProperty ("assist_threshold", threshold);
+    return juce::JSON::toString (root, true);
+}
+} // namespace
+
+TEST (CandidateClassifierAuthority, AssistFixtureParsesWithItsThreshold)
+{
+    CandidateClassifier::Weights w;
+    juce::String error;
+    ASSERT_TRUE (CandidateClassifier::parseWeights (
+        fixtureFile ("classifier-assist-fixture-v1.json").loadFileAsString(), w, error)) << error;
+    EXPECT_EQ (w.authority, CandidateClassifier::Authority::Assist);
+    EXPECT_FLOAT_EQ (w.assistThreshold, 0.9f);
+
+    CandidateClassifier c;
+    ASSERT_TRUE (c.load (w, error)) << error;
+    EXPECT_EQ (c.authority(), CandidateClassifier::Authority::Assist);
+    EXPECT_FLOAT_EQ (c.assistThreshold(), 0.9f);
+    EXPECT_TRUE (c.mayAssist());
+}
+
+TEST (CandidateClassifierAuthority, ForwardPassIsTheSameWithAndWithoutTheAuthorityFields)
+{
+    CandidateClassifier shadow, assist;
+    juce::String error;
+    ASSERT_TRUE (shadow.loadFromJson (weightsJson(), error)) << error;
+    ASSERT_TRUE (assist.loadFromJson (withAuthority ("assist", 0.8), error)) << error;
+    ASSERT_TRUE (assist.mayAssist());
+    const auto a = shadow.score (typicalInput());
+    const auto b = assist.score (typicalInput());
+    ASSERT_TRUE (a.has_value() && b.has_value());
+    EXPECT_EQ (*a, *b);
+}
+
+TEST (CandidateClassifierAuthority, MissingFieldsMeanShadow)
+{
+    CandidateClassifier c;
+    juce::String error;
+    ASSERT_TRUE (c.loadFromJson (weightsJson(), error)) << error;
+    EXPECT_EQ (c.authority(), CandidateClassifier::Authority::Shadow);
+    EXPECT_FALSE (c.mayAssist());
+    EXPECT_FLOAT_EQ (c.assistThreshold(), 0.0f);
+
+    // authority alone, threshold alone
+    ASSERT_TRUE (c.loadFromJson (withAuthority ("assist", 0.9, false, true), error)) << error;
+    EXPECT_FALSE (c.mayAssist()) << "authority assist without a threshold";
+    ASSERT_TRUE (c.loadFromJson (withAuthority ("assist", 0.9, true, false), error)) << error;
+    EXPECT_FALSE (c.mayAssist()) << "a threshold without authority";
+    ASSERT_TRUE (c.loadFromJson (withAuthority ("shadow", 0.9), error)) << error;
+    EXPECT_FALSE (c.mayAssist()) << "explicit shadow keeps any threshold out of play";
+    EXPECT_FLOAT_EQ (c.assistThreshold(), 0.0f);
+}
+
+TEST (CandidateClassifierAuthority, InvalidAuthorityOrThresholdIsShadowAndStillLoads)
+{
+    struct Case { juce::var authority, threshold; const char* what; };
+    const Case cases[] = {
+        { "ASSIST", 0.9, "case-sensitive" },
+        { "boss", 0.9, "unknown word" },
+        { "", 0.9, "empty" },
+        { 1, 0.9, "a number" },
+        { true, 0.9, "a bool" },
+        { juce::var(), 0.9, "null" },
+        { "assist", 0.49, "below the accepted range" },
+        { "assist", 0.0, "zero" },
+        { "assist", -0.9, "negative" },
+        { "assist", 1.01, "above 1" },
+        { "assist", 7, "integer far outside" },
+        { "assist", "0.9", "a string, not a number" },
+        { "assist", true, "a bool" },
+        { "assist", juce::var(), "null" },
+    };
+    for (const auto& k : cases)
+    {
+        CandidateClassifier c;
+        juce::String error;
+        ASSERT_TRUE (c.loadFromJson (withAuthority (k.authority, k.threshold), error)) << k.what << ": " << error;
+        EXPECT_TRUE (c.isLoaded()) << k.what;
+        EXPECT_EQ (c.authority(), CandidateClassifier::Authority::Shadow) << k.what;
+        EXPECT_FALSE (c.mayAssist()) << k.what;
+        EXPECT_FLOAT_EQ (c.assistThreshold(), 0.0f) << k.what;
+        EXPECT_TRUE (c.score (typicalInput()).has_value()) << k.what << ": still scores";
+    }
+    // The accepted edges.
+    for (const double t : { 0.5, 0.9, 1.0 })
+    {
+        CandidateClassifier c;
+        juce::String error;
+        ASSERT_TRUE (c.loadFromJson (withAuthority ("assist", t), error)) << error;
+        EXPECT_TRUE (c.mayAssist()) << t;
+        EXPECT_FLOAT_EQ (c.assistThreshold(), (float) t);
+    }
+}
+
+TEST (CandidateClassifierAuthority, LoadDemotesAHandBuiltAssistWithABadThresholdAndUnloadResets)
+{
+    CandidateClassifier::Weights w;
+    juce::String error;
+    ASSERT_TRUE (CandidateClassifier::parseWeights (weightsJson(), w, error)) << error;
+    CandidateClassifier c;
+    for (const float bad : { std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
+                             0.0f, 0.3f, 1.5f })
+    {
+        w.authority = CandidateClassifier::Authority::Assist;
+        w.assistThreshold = bad;
+        ASSERT_TRUE (c.load (w, error)) << error;
+        EXPECT_FALSE (c.mayAssist()) << bad;
+        EXPECT_FLOAT_EQ (c.assistThreshold(), 0.0f) << bad;
+    }
+    w.assistThreshold = 0.75f;
+    ASSERT_TRUE (c.load (w, error)) << error;
+    EXPECT_TRUE (c.mayAssist());
+    c.unload();
+    EXPECT_FALSE (c.mayAssist());
+    EXPECT_EQ (c.authority(), CandidateClassifier::Authority::Shadow);
+    EXPECT_FLOAT_EQ (c.assistThreshold(), 0.0f);
+    CandidateClassifier unloaded;
+    EXPECT_FALSE (unloaded.mayAssist());
+}
+
+TEST (CandidateClassifierAuthority, ThresholdRangeMatchesThePythonGate)
+{
+    EXPECT_FALSE (CandidateClassifier::isValidAssistThreshold (std::numeric_limits<float>::quiet_NaN()));
+    EXPECT_FALSE (CandidateClassifier::isValidAssistThreshold (std::numeric_limits<float>::infinity()));
+    EXPECT_FALSE (CandidateClassifier::isValidAssistThreshold (0.4999f));
+    EXPECT_TRUE (CandidateClassifier::isValidAssistThreshold (0.5f));
+    EXPECT_TRUE (CandidateClassifier::isValidAssistThreshold (1.0f));
+    EXPECT_FALSE (CandidateClassifier::isValidAssistThreshold (1.0001f));
+}

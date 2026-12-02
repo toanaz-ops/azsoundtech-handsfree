@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <random>
 #include <set>
 #include <utility>
@@ -4660,6 +4661,704 @@ TEST (ShadowClassifier, EmbeddedModelParsesAndLoads)
     ASSERT_NE (c, nullptr) << error;
     EXPECT_TRUE (c->isLoaded());
     EXPECT_EQ (c->modelName(), juce::String ("untrained-fixture-v1"));
+}
+
+// ===========================================================================
+// Lane C2 (K1): the network may deepen the STARTING depth of a detector
+// placement. Locked: the shipped model has authority shadow, so nothing arms the
+// network in the shipped build and the level change is 0 dB. These tests prove
+// the mechanism the day a real model passes the assist gate: dominance (never
+// shallower, same notches, never past the ceiling), no veto, no Soundcheck.
+// ===========================================================================
+namespace
+{
+struct LiveNotch
+{
+    int lane = 0, index = 0;
+    float hz = 0.0f, depth = 0.0f;
+};
+
+struct NetworkRun
+{
+    std::vector<NotchCommand> commands;
+    std::vector<NotchController::NotchEvent> events;
+    std::vector<std::vector<LiveNotch>> blocks;   // the live set after EVERY runOnce
+};
+
+std::vector<LiveNotch> liveNotches (NotchController& c)
+{
+    auto snap = std::make_unique<NotchController::SnapshotBuffer>();
+    c.copySnapshot (*snap);
+    std::vector<LiveNotch> out;
+    for (std::uint32_t i = 0; i < snap->notchCount && i < snap->notches.size(); ++i)
+    {
+        const auto& n = snap->notches[i];
+        out.push_back ({ (int) n.channel, (int) n.index, n.frequency, n.depthDB });
+    }
+    std::sort (out.begin(), out.end(), [] (const LiveNotch& a, const LiveNotch& b)
+               { return a.lane != b.lane ? a.lane < b.lane : a.index < b.index; });
+    return out;
+}
+
+// The shadow scenario's block sequence (slow howl -> -6, hard onset -> -12), with
+// the network armed or not. `ceilingDb` (optional) is the slider.
+NetworkRun runNetworkScenario (ShadowVariant v, bool armed, float threshold = 0.9f,
+                               std::optional<double> ceilingDb = std::nullopt)
+{
+    NetworkRun run;
+    Recorder events;
+    Harness h;
+    h.controller.setEventSink (events.sink());
+    h.controller.setCandidateClassifier (makeShadowClassifier (v));
+    h.controller.setNetworkActs (armed, threshold);
+    if (ceilingDb)
+        h.controller.setNotchDefaults (30.0, *ceilingDb);
+    h.controller.setDetectionActive (true);
+
+    auto pumpOne = [&] (const std::vector<float>& hop)
+    {
+        h.tap.write (hop.data(), hop.size());
+        h.clock.advance (kBlockMs);
+        h.controller.runOnce();
+        run.blocks.push_back (liveNotches (h.controller));
+    };
+    NoiseSource quiet;
+    for (int i = 0; i < kWarmupBlocks; ++i) pumpOne (quiet.hop());
+    RampTwoTone nearMiss;
+    for (int i = 0; i < 40; ++i) pumpOne (nearMiss.hop());
+    for (int i = 0; i < 60; ++i) pumpOne (quiet.hop());
+    RampSineSource ramp;
+    for (int i = 0; i < 150; ++i) pumpOne (ramp.hop());
+    SineSource tone;
+    tone.freq = 3100.0;
+    for (int i = 0; i < 40; ++i) pumpOne (tone.hop());
+    for (int i = 0; i < 60; ++i) pumpOne (quiet.hop());
+
+    NotchCommand cmd {};
+    while (h.commands.read (&cmd, 1) == 1)
+        run.commands.push_back (cmd);
+    run.events = events.events;
+    return run;
+}
+
+bool sameAuthors (const std::vector<NotchController::NotchEvent>& a, const std::vector<NotchController::NotchEvent>& b)
+{
+    if (a.size() != b.size())
+        return false;
+    for (std::size_t i = 0; i < a.size(); ++i)
+        if (a[i].author != b[i].author || a[i].nid != b[i].nid || a[i].nnAssistDepth != b[i].nnAssistDepth || a[i].nnAssistMemory != b[i].nnAssistMemory)
+            return false;
+    return true;
+}
+
+// One slow-ramp placement (baseline -6), network armed or not; returns the slot, the
+// placement events and the depth the notch stands at. The slider is `ceilingDb`.
+struct SlowPlacement
+{
+    int slot = -1;
+    double depth = 0.0, deepest = 0.0;
+    std::vector<NotchController::NotchEvent> events;
+    Author placedBy = Author::Detector;
+};
+
+SlowPlacement placeSlowly (ShadowVariant v, bool armed, double ceilingDb, bool soundcheck = false)
+{
+    SlowPlacement r;
+    Recorder events;
+    Harness h;
+    h.controller.setEventSink (events.sink());
+    h.controller.setCandidateClassifier (makeShadowClassifier (v));
+    h.controller.setNetworkActs (armed, 0.9f);
+    h.controller.setNotchDefaults (30.0, ceilingDb);
+    if (soundcheck)
+        h.controller.startSoundcheck();
+    h.controller.setDetectionActive (true);
+    r.slot = primeAndPlaceSlowly (h);
+    if (r.slot >= 0)
+    {
+        r.depth = h.controller.depthDbForTest (0, r.slot);
+        r.deepest = h.controller.deepestDbForTest (0, r.slot);
+        NoiseSource after;
+        pump (h, after.hop());   // the snapshot is published at the end of a runOnce: let it catch up
+        NotchController::SnapshotBuffer snap;
+        h.controller.copySnapshot (snap);
+        for (std::uint32_t i = 0; i < snap.notchCount; ++i)
+            if (snap.notches[i].channel == 0 && snap.notches[i].index == r.slot)
+                r.placedBy = snap.notches[i].placedBy;
+    }
+    r.events = events.events;
+    return r;
+}
+
+const NotchController::NotchEvent* firstSet (const std::vector<NotchController::NotchEvent>& evs)
+{
+    for (const auto& e : evs)
+        if (e.kind == NotchController::NotchEvent::Kind::Set)
+            return &e;
+    return nullptr;
+}
+} // namespace
+
+// A network that says "not a howl" about everything changes NOTHING, even armed:
+// same commands, same events (author and nid included), no assist flag. The network
+// never vetoes and never acts below its threshold.
+TEST (NetworkAct, ForcedLowIsIdenticalToNoClassifier)
+{
+    const auto none = runNetworkScenario (ShadowVariant::None, false);
+    ASSERT_GE (none.commands.size(), 2u) << "teeth: the scenario must place notches";
+    const auto low = runNetworkScenario (ShadowVariant::ForcedLow, true);
+    EXPECT_TRUE (sameCommands (none.commands, low.commands));
+    EXPECT_TRUE (sameEventsIgnoringScore (none.events, low.events));
+    EXPECT_TRUE (sameAuthors (none.events, low.events));
+    ASSERT_EQ (none.blocks.size(), low.blocks.size());
+    for (std::size_t i = 0; i < none.blocks.size(); ++i)
+    {
+        ASSERT_EQ (none.blocks[i].size(), low.blocks[i].size()) << "block " << i;
+        for (std::size_t k = 0; k < none.blocks[i].size(); ++k)
+            EXPECT_EQ (none.blocks[i][k].depth, low.blocks[i][k].depth) << "block " << i;
+    }
+    // And a network that says "howl" while DISARMED is just as inert.
+    const auto highOff = runNetworkScenario (ShadowVariant::ForcedHigh, false);
+    EXPECT_TRUE (sameCommands (none.commands, highOff.commands));
+    EXPECT_TRUE (sameAuthors (none.events, highOff.events));
+}
+
+// THE DOMINANCE TEST. Armed with a network that is always sure: after EVERY block
+// the live set (lane, index, Hz) is the baseline's, no notch is shallower, and at
+// least one block has a strictly deeper notch (teeth).
+TEST (NetworkAct, CutDominatesBaselineEveryBlock)
+{
+    const auto off = runNetworkScenario (ShadowVariant::ForcedHigh, false);
+    const auto act = runNetworkScenario (ShadowVariant::ForcedHigh, true);
+    ASSERT_GE (off.commands.size(), 2u) << "teeth: the scenario must place notches";
+    ASSERT_EQ (off.blocks.size(), act.blocks.size());
+
+    bool strictlyDeeper = false;
+    for (std::size_t i = 0; i < off.blocks.size(); ++i)
+    {
+        ASSERT_EQ (off.blocks[i].size(), act.blocks[i].size()) << "block " << i << ": the live set changed";
+        for (std::size_t k = 0; k < off.blocks[i].size(); ++k)
+        {
+            const auto& a = act.blocks[i][k];
+            const auto& b = off.blocks[i][k];
+            EXPECT_EQ (a.lane, b.lane) << "block " << i;
+            EXPECT_EQ (a.index, b.index) << "block " << i;
+            EXPECT_EQ (a.hz, b.hz) << "block " << i;
+            EXPECT_LE (a.depth, b.depth) << "block " << i << ": a notch got SHALLOWER";
+            EXPECT_LE (a.depth, 0.0f) << "block " << i << ": never above 0 dB";
+            EXPECT_GE (a.depth, -24.0f);
+            EXPECT_GE (a.depth, b.depth - 6.0f) << "block " << i << ": more than one rung (6 dB) deeper";
+            strictlyDeeper = strictlyDeeper || a.depth < b.depth;
+        }
+    }
+    EXPECT_TRUE (strictlyDeeper) << "teeth: the boost must change at least one block";
+
+    // The same notches, in the same order, at the same frequencies and Q: the Set and
+    // Clear subsequences are identical. (Retune events are NOT compared: the baseline
+    // notch climbs the ladder by itself, so it emits retunes the boosted one has no
+    // need of; the per-block depth check above covers them.)
+    const auto structural = [] (const std::vector<NotchController::NotchEvent>& evs)
+    {
+        std::vector<NotchController::NotchEvent> out;
+        for (const auto& e : evs)
+            if (e.kind != NotchController::NotchEvent::Kind::Retune)
+                out.push_back (e);
+        return out;
+    };
+    const auto offSC = structural (off.events), actSC = structural (act.events);
+    ASSERT_EQ (offSC.size(), actSC.size());
+    ASSERT_GE (offSC.size(), 2u);
+    for (std::size_t i = 0; i < offSC.size(); ++i)
+    {
+        EXPECT_EQ (offSC[i].kind, actSC[i].kind) << "event " << i;
+        EXPECT_EQ (offSC[i].lane, actSC[i].lane) << "event " << i;
+        EXPECT_EQ (offSC[i].index, actSC[i].index) << "event " << i;
+        EXPECT_EQ (offSC[i].hz, actSC[i].hz) << "event " << i;
+        EXPECT_EQ (offSC[i].q, actSC[i].q) << "event " << i;
+        EXPECT_EQ (offSC[i].origin, actSC[i].origin) << "event " << i;
+        EXPECT_EQ (offSC[i].nid, actSC[i].nid) << "event " << i;
+    }
+}
+
+// The logged attribution: a boosted Set says so (author network, nn_assist), and a
+// Set the network did not change says nothing. Origin stays Detector either way.
+TEST (NetworkAct, BoostedPlacementIsAttributedToTheNetworkAndOnlyThat)
+{
+    const auto off = runNetworkScenario (ShadowVariant::ForcedHigh, false);
+    const auto act = runNetworkScenario (ShadowVariant::ForcedHigh, true);
+    for (const auto& e : off.events)
+    {
+        EXPECT_EQ (e.author, Author::Detector);
+        EXPECT_FALSE (e.nnAssistDepth);
+    }
+    int boosted = 0, unboosted = 0;
+    for (const auto& e : act.events)
+    {
+        if (e.kind != NotchController::NotchEvent::Kind::Set)
+            continue;
+        EXPECT_EQ (e.origin, NotchController::Origin::Detector);
+        EXPECT_FALSE (e.nnAssistMemory) << "no memory entry here, so nothing can be attributed to one";
+        if (e.nnAssistDepth)
+        {
+            ++boosted;
+            EXPECT_EQ (e.author, Author::Network);
+            EXPECT_TRUE (e.hasNnScore);
+            EXPECT_GE (e.nnScore, 0.9f);
+            EXPECT_EQ (e.depthDb, (float) NotchController::kDepthLadderDb[1]) << "the boost is exactly the second rung";
+        }
+        else
+        {
+            ++unboosted;
+            EXPECT_EQ (e.author, Author::Detector);
+        }
+    }
+    EXPECT_GT (boosted, 0) << "teeth";
+    EXPECT_GT (unboosted, 0) << "teeth: the armed run also holds a Set the network did not change (the hard "
+                                "onset already starts at -12), and it is attributed to the detector";
+}
+
+// The setter arms only for a threshold the app would accept, and `acts` false
+// always disarms.
+TEST (NetworkAct, SetterArmsOnlyForAValidThreshold)
+{
+    Harness h;
+    EXPECT_FALSE (h.controller.networkActs()) << "default: disarmed";
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    for (const float bad : { nan, inf, -inf, 0.0f, -1.0f, 0.49f, 1.01f, 2.0f })
+    {
+        h.controller.setNetworkActs (true, bad);
+        EXPECT_FALSE (h.controller.networkActs()) << bad;
+    }
+    h.controller.setNetworkActs (true, 0.93f);
+    EXPECT_TRUE (h.controller.networkActs());
+    EXPECT_FLOAT_EQ (h.controller.networkAssistThreshold(), 0.93f);
+    h.controller.setNetworkActs (true, nan);   // an invalid re-arm DISARMS, it does not keep the old value
+    EXPECT_FALSE (h.controller.networkActs());
+    h.controller.setNetworkActs (true, 0.5f);
+    EXPECT_TRUE (h.controller.networkActs());
+    h.controller.setNetworkActs (true, 1.0f);
+    EXPECT_TRUE (h.controller.networkActs());
+    h.controller.setNetworkActs (false, 0.93f);
+    EXPECT_FALSE (h.controller.networkActs());
+    EXPECT_FLOAT_EQ (h.controller.networkAssistThreshold(), 0.0f);
+}
+
+// The shipped model has authority shadow in every respect; every route to "may act"
+// is closed for it, in every AI mode and engine state.
+TEST (NetworkAct, LockedForUntrainedModel)
+{
+    juce::String error;
+    auto embedded = makeEmbeddedCandidateClassifier (error);
+    ASSERT_NE (embedded, nullptr) << error;
+    EXPECT_EQ (embedded->modelName(), juce::String ("untrained-fixture-v1"));
+    EXPECT_EQ (embedded->authority(), CandidateClassifier::Authority::Shadow);
+    EXPECT_FALSE (embedded->mayAssist());
+    EXPECT_FLOAT_EQ (embedded->assistThreshold(), 0.0f);
+
+    for (const auto mode : { AiMode::Off, AiMode::Shadow, AiMode::Suggest, AiMode::Act })
+        for (const bool engineAuto : { false, true })
+            for (const bool measuring : { false, true })
+            {
+                EXPECT_FALSE (networkMayAct (mode, embedded->mayAssist(), engineAuto, measuring));
+                EXPECT_NE (effectiveAiMode (mode, networkAiCeiling (embedded->mayAssist())), AiMode::Act);
+            }
+
+    // Even a caller that armed the controller with the model's own threshold gets
+    // nothing: 0 is not a valid threshold.
+    Harness h;
+    h.controller.setCandidateClassifier (std::move (embedded));
+    h.controller.setNetworkActs (true, 0.0f);
+    EXPECT_FALSE (h.controller.networkActs());
+
+    // And the sealed file: the weights the app embeds carry no authority field at all.
+    const auto doc = juce::JSON::parse (embeddedCandidateClassifierJson());
+    EXPECT_FALSE (doc.hasProperty ("authority"));
+    EXPECT_FALSE (doc.hasProperty ("assist_threshold"));
+}
+
+// The pure table: the network may act ONLY when every condition holds.
+TEST (NetworkAct, MayActTableRequiresEveryCondition)
+{
+    for (const auto mode : { AiMode::Off, AiMode::Shadow, AiMode::Suggest, AiMode::Act })
+        for (const bool assist : { false, true })
+            for (const bool engineAuto : { false, true })
+                for (const bool measuring : { false, true })
+                {
+                    const bool want = mode == AiMode::Act && assist && engineAuto && ! measuring;
+                    EXPECT_EQ (networkMayAct (mode, assist, engineAuto, measuring), want)
+                        << (int) mode << assist << engineAuto << measuring;
+                }
+    EXPECT_EQ (networkAiCeiling (false), AiMode::Shadow);
+    EXPECT_EQ (networkAiCeiling (true), AiMode::Act);
+}
+
+// Soundcheck notches are placed at the slider and nowhere else (KD-7); the network
+// neither reads nor changes them, and the classifier is not even asked.
+TEST (NetworkAct, NeverTouchesSoundcheckOrigin)
+{
+    for (const bool armed : { false, true })
+    {
+        const auto r = placeSlowly (ShadowVariant::ForcedHigh, armed, -18.0, /*soundcheck*/ true);
+        ASSERT_GE (r.slot, 0) << "armed " << armed;
+        EXPECT_DOUBLE_EQ (r.depth, -18.0) << "armed " << armed;
+        const auto* set = firstSet (r.events);
+        ASSERT_NE (set, nullptr);
+        EXPECT_EQ (set->origin, NotchController::Origin::Soundcheck);
+        EXPECT_EQ (set->author, Author::Detector);
+        EXPECT_FALSE (set->nnAssistDepth);
+        EXPECT_FALSE (set->hasNnScore) << "the classifier is only asked for Detector placements";
+        EXPECT_EQ (r.placedBy, Author::Detector);
+    }
+    // Teeth: the very same rig, off Soundcheck, DOES boost.
+    const auto plain = placeSlowly (ShadowVariant::ForcedHigh, true, -18.0, false);
+    ASSERT_GE (plain.slot, 0);
+    EXPECT_DOUBLE_EQ (plain.depth, -12.0);
+    EXPECT_EQ (plain.placedBy, Author::Network);
+}
+
+// The ceiling is the ceiling: the existing max() runs AFTER the boost.
+TEST (NetworkAct, CeilingBindsBoost)
+{
+    // slider -6: the boost has nowhere to go, so the placement is unchanged and is NOT attributed.
+    {
+        const auto off = placeSlowly (ShadowVariant::ForcedHigh, false, -6.0);
+        const auto act = placeSlowly (ShadowVariant::ForcedHigh, true, -6.0);
+        ASSERT_GE (act.slot, 0);
+        EXPECT_DOUBLE_EQ (off.depth, -6.0);
+        EXPECT_DOUBLE_EQ (act.depth, -6.0);
+        const auto* set = firstSet (act.events);
+        ASSERT_NE (set, nullptr);
+        EXPECT_FALSE (set->nnAssistDepth);
+        EXPECT_EQ (set->author, Author::Detector);
+        EXPECT_EQ (act.placedBy, Author::Detector);
+    }
+    // slider -10 (a Music-style odd ceiling): deepened, but only TO the ceiling, never to -12.
+    {
+        const auto off = placeSlowly (ShadowVariant::ForcedHigh, false, -10.0);
+        const auto act = placeSlowly (ShadowVariant::ForcedHigh, true, -10.0);
+        ASSERT_GE (act.slot, 0);
+        EXPECT_DOUBLE_EQ (off.depth, -6.0);
+        EXPECT_DOUBLE_EQ (act.depth, -10.0);
+        const auto* set = firstSet (act.events);
+        ASSERT_NE (set, nullptr);
+        EXPECT_TRUE (set->nnAssistDepth);
+        EXPECT_EQ (set->author, Author::Network);
+    }
+    // slider -24: the boost is the second rung and no more.
+    {
+        const auto act = placeSlowly (ShadowVariant::ForcedHigh, true, -24.0);
+        ASSERT_GE (act.slot, 0);
+        EXPECT_DOUBLE_EQ (act.depth, -12.0);
+        EXPECT_DOUBLE_EQ (act.deepest, -12.0);
+    }
+}
+
+// A boosted notch stands one rung deeper, so the release ladder takes exactly one
+// more step (kReleaseStepMs) to walk it back: "about 10 s longer", not more.
+TEST (NetworkAct, BoostAddsAtMostOneReleaseRung)
+{
+    struct Lifetime { double depth = 0.0, clearedAfterMs = -1.0; };
+    auto lifetime = [] (bool armed)
+    {
+        Lifetime life;
+        Harness h;
+        h.controller.setCandidateClassifier (makeShadowClassifier (ShadowVariant::ForcedHigh));
+        h.controller.setNetworkActs (armed, 0.9f);
+        h.controller.setDetectionActive (true);
+        const int slot = primeAndPlaceSlowly (h);
+        EXPECT_GE (slot, 0);
+        if (slot < 0)
+            return life;
+        life.depth = h.controller.depthDbForTest (0, slot);
+        const double placedAt = h.controller.liveMsForTest();
+        NoiseSource quiet;
+        const int cap = (int) ((NotchController::kReleaseFirstMs + 4 * NotchController::kReleaseStepMs) / kBlockMs);
+        for (int i = 0; i < cap && h.controller.activeForTest (0, slot); ++i)
+            pump (h, quiet.hop());
+        if (! h.controller.activeForTest (0, slot))
+            life.clearedAfterMs = h.controller.liveMsForTest() - placedAt;
+        return life;
+    };
+    const auto base = lifetime (false);
+    const auto boosted = lifetime (true);
+    ASSERT_DOUBLE_EQ (base.depth, -6.0);
+    ASSERT_DOUBLE_EQ (boosted.depth, -12.0);
+    ASSERT_GT (base.clearedAfterMs, 0.0) << "teeth: the baseline notch releases inside the run";
+    ASSERT_GT (boosted.clearedAfterMs, 0.0) << "the boosted notch releases too";
+    const double extra = boosted.clearedAfterMs - base.clearedAfterMs;
+    EXPECT_GE (extra, NotchController::kReleaseStepMs - 4.0 * kBlockMs) << "teeth: it does live longer";
+    EXPECT_LE (extra, NotchController::kReleaseStepMs + 4.0 * kBlockMs) << "at most ONE extra rung";
+}
+
+// ---------------------------------------------------------------------------
+// Review fix: attribution through the room memory. ATTRIBUTION ONLY -- every depth
+// below is what it was before the fix; what changes is who the Set is credited to.
+namespace
+{
+struct MemoryPlacement
+{
+    int slot = -1;
+    double depth = 0.0;
+    int memoryEntriesAfter = -1;
+    std::vector<NotchController::NotchEvent> events;   // the placement phase only
+};
+
+// A slow-ramp placement at the frequency `hz` with ONE room-memory entry in place.
+MemoryPlacement placeWithMemoryEntry (double hz, double entryDepthDb, bool entryBoosted, double ceilingDb,
+                                      bool armed = false, bool soundcheck = false)
+{
+    MemoryPlacement r;
+    Recorder events;
+    Harness h;
+    h.controller.setEventSink (events.sink());
+    h.controller.setCandidateClassifier (makeShadowClassifier (ShadowVariant::ForcedHigh));
+    h.controller.setNetworkActs (armed, 0.9f);
+    h.controller.setNotchDefaults (30.0, ceilingDb);
+    if (soundcheck)
+        h.controller.startSoundcheck();
+    h.controller.rememberReleaseForTest (0, hz, entryDepthDb, entryBoosted);
+    h.controller.setDetectionActive (true);
+    r.slot = primeAndPlaceSlowly (h);
+    if (r.slot >= 0)
+        r.depth = h.controller.depthDbForTest (0, r.slot);
+    r.memoryEntriesAfter = h.controller.memoryEntryCountForTest (0);
+    r.events = events.events;
+    return r;
+}
+
+double slowRampHz()
+{
+    const auto r = placeSlowly (ShadowVariant::ForcedHigh, false, -24.0);
+    const auto* set = firstSet (r.events);
+    return set != nullptr ? set->hz : 0.0;
+}
+
+bool sameSetExceptAttribution (const NotchController::NotchEvent& a, const NotchController::NotchEvent& b)
+{
+    return a.kind == b.kind && a.lane == b.lane && a.index == b.index && a.hz == b.hz && a.q == b.q
+           && a.depthDb == b.depthDb && a.origin == b.origin && a.nid == b.nid;
+}
+
+// A notch placed (network armed or not), walked back by the release ladder until it
+// clears, then the SAME howl again with the network DISARMED. `controlEntryDb` (when
+// set) is the control: the first notch is the detector's and the memory entry is
+// injected by hand, unflagged, at that depth.
+struct ReleaseChain
+{
+    std::vector<NotchController::NotchEvent> first, second;
+    double hz = 0.0, secondDepth = 0.0;
+    int secondSlot = -1;
+};
+
+ReleaseChain releaseThenReplaceDisarmed (bool armedFirst, std::optional<double> controlEntryDb = std::nullopt)
+{
+    ReleaseChain r;
+    Recorder events;
+    Harness h;
+    h.controller.setEventSink (events.sink());
+    h.controller.setCandidateClassifier (makeShadowClassifier (ShadowVariant::ForcedHigh));
+    h.controller.setNetworkActs (armedFirst, 0.9f);
+    h.controller.setDetectionActive (true);
+    const int slot = primeAndPlaceSlowly (h);
+    EXPECT_GE (slot, 0);
+    if (slot < 0)
+        return r;
+    r.first = events.events;
+    r.hz = firstSet (r.first) != nullptr ? firstSet (r.first)->hz : 0.0;
+    NoiseSource quiet;
+    const int cap = (int) ((NotchController::kReleaseFirstMs + 4 * NotchController::kReleaseStepMs) / kBlockMs);
+    for (int i = 0; i < cap && h.controller.activeForTest (0, slot); ++i)
+        pump (h, quiet.hop());
+    EXPECT_FALSE (h.controller.activeForTest (0, slot)) << "the notch auto-released, so the room remembered it";
+    EXPECT_EQ (h.controller.memoryEntryCountForTest (0), 1);
+    if (controlEntryDb)
+        h.controller.rememberReleaseForTest (0, r.hz, *controlEntryDb, false);
+    h.controller.setNetworkActs (false, 0.9f);              // DISARMED for the second placement
+    const std::size_t mark = events.events.size();
+    RampSineSource ramp;
+    for (int i = 0; i < 150; ++i)
+    {
+        pump (h, ramp.hop());
+        bool placed = false;
+        for (std::size_t k = mark; k < events.events.size(); ++k)
+            placed = placed || events.events[k].kind == NotchController::NotchEvent::Kind::Set;
+        if (placed)
+            break;
+    }
+    for (std::size_t k = mark; k < events.events.size(); ++k)
+        r.second.push_back (events.events[k]);
+    if (const auto* set = firstSet (r.second))
+    {
+        r.secondSlot = set->index;
+        r.secondDepth = (double) set->depthDb;
+    }
+    return r;
+}
+} // namespace
+
+// The leak the review found: a network-deepened notch auto-releases, its depth goes
+// into the room memory, and the next placement at that bin started at that depth
+// logged as the detector's. Now the Set is credited to the network ("memory") while
+// the DEPTH is exactly what it was.
+TEST (NetworkAct, MemoryOfABoostedNotchIsAttributedToTheNetworkAndChangesNoDepth)
+{
+    const auto boostedChain = releaseThenReplaceDisarmed (true);
+    // control: the detector's own notch, memory entry injected at the same depth, unflagged
+    const auto controlChain = releaseThenReplaceDisarmed (false, NotchController::kDepthLadderDb[1]);
+
+    const auto* first = firstSet (boostedChain.first);
+    ASSERT_NE (first, nullptr);
+    EXPECT_TRUE (first->nnAssistDepth) << "teeth: the first notch really was the network's";
+    EXPECT_FLOAT_EQ (first->depthDb, (float) NotchController::kDepthLadderDb[1]);
+
+    const auto* a = firstSet (boostedChain.second);
+    const auto* b = firstSet (controlChain.second);
+    ASSERT_NE (a, nullptr) << "the howl was placed a second time";
+    ASSERT_NE (b, nullptr);
+    // the depth the memory handed back: the same in both, and the deep one (-12, not the -6 baseline)
+    EXPECT_FLOAT_EQ (a->depthDb, (float) NotchController::kDepthLadderDb[1]);
+    EXPECT_TRUE (sameSetExceptAttribution (*a, *b)) << "nothing but the attribution differs";
+    EXPECT_EQ (boostedChain.secondDepth, controlChain.secondDepth);
+    // attribution: network / memory vs detector / none
+    EXPECT_EQ (a->author, Author::Network);
+    EXPECT_TRUE (a->nnAssistMemory);
+    EXPECT_FALSE (a->nnAssistDepth) << "the network was disarmed: it deepened nothing just now";
+    EXPECT_EQ (a->origin, NotchController::Origin::Detector);
+    EXPECT_EQ (b->author, Author::Detector);
+    EXPECT_FALSE (b->nnAssistMemory);
+    EXPECT_FALSE (b->nnAssistDepth);
+}
+
+// The other direction: a chain the network never touched never carries the tag.
+TEST (NetworkAct, ANonBoostedChainNeverCarriesTheMemoryAttribution)
+{
+    const auto chain = releaseThenReplaceDisarmed (false);
+    ASSERT_NE (firstSet (chain.first), nullptr);
+    const auto* second = firstSet (chain.second);
+    ASSERT_NE (second, nullptr);
+    EXPECT_FLOAT_EQ (second->depthDb, (float) NotchController::kDepthLadderDb[0]) << "memory held the -6 the first notch had";
+    for (const auto* evs : { &chain.first, &chain.second })
+        for (const auto& e : *evs)
+        {
+            EXPECT_EQ (e.author, Author::Detector);
+            EXPECT_FALSE (e.nnAssistMemory);
+            EXPECT_FALSE (e.nnAssistDepth);
+        }
+}
+
+// The flag only credits the network when the entry actually deepened the placement.
+TEST (NetworkAct, MemoryAttributionRequiresTheEntryToHaveDeepenedThePlacement)
+{
+    const double hz = slowRampHz();
+    ASSERT_GT (hz, 0.0);
+    struct Case { double entryDb, ceilingDb; bool boostedEntry, expectMemory; double expectDepth; const char* why; };
+    const Case cases[] = {
+        { -12.0, -24.0, true,  true,  -12.0, "a boosted entry that deepened -6 to -12" },
+        { -12.0, -24.0, false, false, -12.0, "the same depth from a detector notch is the detector's" },
+        { -12.0, -6.0,  true,  false, -6.0,  "the ceiling bound it: the entry deepened nothing" },
+        { -3.0,  -24.0, true,  false, -6.0,  "a shallower entry never deepens (Q14)" },
+        { -6.0,  -24.0, true,  false, -6.0,  "an entry equal to the baseline deepens nothing" },
+    };
+    for (const auto& c : cases)
+    {
+        const auto r = placeWithMemoryEntry (hz, c.entryDb, c.boostedEntry, c.ceilingDb);
+        ASSERT_GE (r.slot, 0) << c.why;
+        EXPECT_DOUBLE_EQ (r.depth, c.expectDepth) << c.why;
+        const auto* set = firstSet (r.events);
+        ASSERT_NE (set, nullptr) << c.why;
+        EXPECT_EQ (set->nnAssistMemory, c.expectMemory) << c.why;
+        EXPECT_FALSE (set->nnAssistDepth) << c.why;
+        EXPECT_EQ (set->author, c.expectMemory ? Author::Network : Author::Detector) << c.why;
+        EXPECT_EQ (r.memoryEntriesAfter, 0) << "the entry is consumed either way (one use only)";
+    }
+}
+
+// Armed: when the memory already holds the second rung the network did not deepen anything
+// itself ("memory"); when the memory is shallower the network's own boost is "depth".
+TEST (NetworkAct, ArmedNetworkAndAFlaggedEntryAreAttributedToWhatDecidedTheDepth)
+{
+    const double hz = slowRampHz();
+    ASSERT_GT (hz, 0.0);
+    {
+        const auto r = placeWithMemoryEntry (hz, -12.0, true, -24.0, /*armed*/ true);
+        const auto* set = firstSet (r.events);
+        ASSERT_NE (set, nullptr);
+        EXPECT_DOUBLE_EQ (r.depth, -12.0);
+        EXPECT_TRUE (set->nnAssistMemory);
+        EXPECT_FALSE (set->nnAssistDepth);
+        EXPECT_EQ (set->author, Author::Network);
+    }
+    {
+        const auto r = placeWithMemoryEntry (hz, -6.0, true, -24.0, /*armed*/ true);
+        const auto* set = firstSet (r.events);
+        ASSERT_NE (set, nullptr);
+        EXPECT_DOUBLE_EQ (r.depth, -12.0);
+        EXPECT_TRUE (set->nnAssistDepth);
+        EXPECT_FALSE (set->nnAssistMemory);
+        EXPECT_EQ (set->author, Author::Network);
+    }
+}
+
+// Soundcheck never consumes the memory and is never attributed to it.
+TEST (NetworkAct, SoundcheckPlacementIgnoresAFlaggedMemoryEntry)
+{
+    const double hz = slowRampHz();
+    ASSERT_GT (hz, 0.0);
+    const auto r = placeWithMemoryEntry (hz, -12.0, true, -18.0, /*armed*/ true, /*soundcheck*/ true);
+    ASSERT_GE (r.slot, 0);
+    EXPECT_DOUBLE_EQ (r.depth, -18.0);
+    const auto* set = firstSet (r.events);
+    ASSERT_NE (set, nullptr);
+    EXPECT_EQ (set->origin, NotchController::Origin::Soundcheck);
+    EXPECT_EQ (set->author, Author::Detector);
+    EXPECT_FALSE (set->nnAssistMemory);
+    EXPECT_FALSE (set->nnAssistDepth);
+    EXPECT_EQ (r.memoryEntriesAfter, 1) << "the entry was not spent on a Soundcheck placement";
+}
+
+// The flag follows the depth that wins the merge: a deeper non-boosted notch clears it,
+// a shallower one leaves the network's depth attributed to the network.
+TEST (NetworkAct, MemoryFlagFollowsTheWinningDepthOfAMerge)
+{
+    const double hz = slowRampHz();
+    ASSERT_GT (hz, 0.0);
+    struct Case { double firstDb; bool firstBoosted; double secondDb; bool secondBoosted; bool expectMemory; const char* why; };
+    const Case cases[] = {
+        { -12.0, true,  -6.0,  false, true,  "a shallower detector notch does not take the network's depth over" },
+        { -6.0,  false, -12.0, true,  true,  "a deeper boosted notch wins" },
+        { -12.0, true,  -18.0, false, false, "a deeper detector notch rewrites the entry as the detector's" },
+        { -12.0, true,  -12.0, false, false, "on a tie the newer notch's attribution wins" },
+    };
+    for (const auto& c : cases)
+    {
+        Recorder events;
+        Harness h;
+        h.controller.setEventSink (events.sink());
+        h.controller.setCandidateClassifier (makeShadowClassifier (ShadowVariant::ForcedHigh));
+        h.controller.setNotchDefaults (30.0, -24.0);
+        h.controller.rememberReleaseForTest (0, hz, c.firstDb, c.firstBoosted);
+        h.controller.rememberReleaseForTest (0, hz, c.secondDb, c.secondBoosted);
+        ASSERT_EQ (h.controller.memoryEntryCountForTest (0), 1) << c.why;
+        h.controller.setDetectionActive (true);
+        const int slot = primeAndPlaceSlowly (h);
+        ASSERT_GE (slot, 0) << c.why;
+        ASSERT_NE (firstSet (events.events), nullptr) << c.why;
+        EXPECT_EQ (firstSet (events.events)->nnAssistMemory, c.expectMemory) << c.why;
+    }
+}
+
+// The assist fixture file really is what the wiring tests are built on.
+TEST (NetworkAct, AssistFixtureLoadsAsAssist)
+{
+    const auto file = juce::File (juce::String (HANDSFREE_SOURCE_DIR)).getChildFile ("tests/fixtures/classifier-assist-fixture-v1.json");
+    CandidateClassifier c;
+    juce::String error;
+    ASSERT_TRUE (c.loadFromJson (file.loadFileAsString(), error)) << error;
+    EXPECT_EQ (c.modelName(), juce::String ("assist-fixture-v1"));
+    EXPECT_EQ (c.authority(), CandidateClassifier::Authority::Assist);
+    EXPECT_TRUE (c.mayAssist());
+    EXPECT_FLOAT_EQ (c.assistThreshold(), 0.9f);
 }
 
 // ===========================================================================
