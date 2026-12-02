@@ -4847,6 +4847,7 @@ TEST (NetworkAct, CutDominatesBaselineEveryBlock)
             EXPECT_LE (a.depth, b.depth) << "block " << i << ": a notch got SHALLOWER";
             EXPECT_LE (a.depth, 0.0f) << "block " << i << ": never above 0 dB";
             EXPECT_GE (a.depth, -24.0f);
+            EXPECT_GE (a.depth, b.depth - 6.0f) << "block " << i << ": more than one rung (6 dB) deeper";
             strictlyDeeper = strictlyDeeper || a.depth < b.depth;
         }
     }

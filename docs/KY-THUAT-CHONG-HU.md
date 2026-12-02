@@ -888,7 +888,7 @@ mỗi dòng một object JSON có `t` (ms từ lúc mở app) và `ev`. Giữ 30
 
 | `ev` | Khi nào | Mang gì |
 |---|---|---|
-| `session_start` | mở app, sau khi mở device | phiên bản app, OS, device, sample rate, buffer, cấu hình 8 slot (`width`, kênh, `linked`); `log_schema` (hiện **3**; log không có trường này là bản 1); `nn_model` + `nn_feature_set` của bộ phân loại chạy bóng (vắng khi không nạp được model) |
+| `session_start` | mở app, sau khi mở device | phiên bản app, OS, device, sample rate, buffer, cấu hình 8 slot (`width`, kênh, `linked`); `log_schema` (hiện **3**; log không có trường này là bản 1); `nn_model` + `nn_feature_set` + `nn_authority` (`shadow` / `assist`, C2) của bộ phân loại (vắng khi không nạp được model) |
 | `mode` | ngay sau `session_start` (mode lúc mở phiên), rồi mỗi lần bấm Bypass / Auto / Soundcheck | `mode` |
 | `tuning` | đổi DETECTION toàn cục (`slot: -1`) hoặc tuning riêng của slot | `rise_ms`, `persist`, `q`, `depth_db`, `thr` |
 | `notch_set` | detector đặt notch, hoặc notch từ preset / tay | slot, làn, index, Hz, Q, depth, `origin`; với detector thêm điểm số tách trục (`p_norm`, `rise`, `novelty`, `penalty`, `asymmetry`) và `ctx`: phổ 1025 bin lúc quyết định (`now`), phổ mà trục rise đã so (`ref`, kèm `ref_age_ms`), phổ làn kia cùng vòng (`other_lane_now`); `nn_score` (lane C1b, 0..1, 3 chữ số có nghĩa) chỉ với notch detector và chỉ khi bộ phân loại có ý kiến — **vắng, không bao giờ là 0**, khi không có |
@@ -915,7 +915,7 @@ hai số lệch nhau đúng bằng thời gian tap chết, và đó là hành vi
 `FALSE` vừa ghi nhãn vừa xóa notch (đó là điều người vận hành muốn — D-2); `GOOD` chỉ ghi
 nhãn. `ref` là **đúng frame scorer đã so** (mới nhất có tuổi ≥ 0,45 × rise), không phải
 frame tra lại theo `rise_ms` (D-7). Tóm tắt một file: `python tools/logstats.py <file>`.
-Lane C (huấn luyện model THẬT) mở khi có ≥ 300 verdict từ ≥ 3 session. Từ lane C1b app đã chạy bóng một model **chưa huấn luyện** (`nn_model: untrained-fixture-v1`): `nn_score` vô nghĩa cho tới khi model thật được huấn luyện từ log; không đọc nó như xác suất hú, và nó không chạm quyết định notch nào.
+Lane C (huấn luyện model THẬT) mở khi có ≥ 300 verdict từ ≥ 3 session. Từ lane C1b app đã chạy bóng một model **chưa huấn luyện** (`nn_model: untrained-fixture-v1`): `nn_score` vô nghĩa cho tới khi model thật được huấn luyện từ log; không đọc nó như xác suất hú, và với quyền `shadow` của model này nó không chạm quyết định notch nào (C2: chỉ một model có quyền `assist` mới đào sâu được độ sâu khởi điểm, mục 7.1b).
 
 **Kích thước.** Một dòng `notch_set` có `ctx` là dòng nặng nhất: trên slot stereo nó mang
 ba mảng 1025 bin (`now`, `ref`, `other_lane_now`) → **đo được 19,5–19,7 KB/dòng** (log thật

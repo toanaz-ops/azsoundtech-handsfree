@@ -1565,6 +1565,61 @@ class AssistGate(AssistFixtures):
             self.assertEqual(gate.main(shadow_args), 1)
 
 
+class AssistCommandLine(AssistFixtures):
+    """The commands the README tells a human to type, run end to end on a tiny dataset."""
+
+    def write_inputs(self, rows):
+        dpath = os.path.join(self.tmp, "dataset.jsonl")
+        with open(dpath, "w", encoding="utf-8", newline=chr(10)) as fh:
+            for r in rows:
+                fh.write(json.dumps(r) + chr(10))
+        real = ds.sha256_file(dpath)
+        mpath = os.path.join(self.tmp, "manifest.json")
+        write_json(mpath, {"dataset_sha256": real, "sources": {"real": len(rows)}, "rows": len(rows)})
+        meta = os.path.join(self.tmp, "candidate-real-v1.meta.json")
+        write_json(meta, {"dataset_sha256": real, "weights_sha256": gate.sha256_file(self.shadow)})
+        return dpath, mpath, meta
+
+    def test_evaluate_prints_a_suggestion_for_a_shadow_file_and_the_assist_line_for_an_assist_file(self):
+        dpath, mpath, meta = self.write_inputs(separable_rows())
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(evaluate.main(["--dataset", dpath, "--weights", self.shadow,
+                                            "--out", os.path.join(self.tmp, "r.json")]), 0)
+        self.assertIn("weights declare no assist authority; train-side threshold", out.getvalue())
+        self.assertNotIn("train-side threshold with precision >= 0.95: none", out.getvalue())
+        outp = os.path.join(self.tmp, "x", "candidate-real-v1-assist.json")
+        with contextlib.redirect_stdout(io.StringIO()) as o2:
+            self.assertEqual(export_assist.main(["--dataset", dpath, "--manifest", mpath, "--meta", meta,
+                                                 "--weights", self.shadow, "--threshold", "0.9", "--out", outp]), 0)
+        self.assertIn("ASSIST EXPORT OK", o2.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as o3:
+            self.assertEqual(evaluate.main(["--dataset", dpath, "--weights", outp,
+                                            "--out", os.path.join(self.tmp, "r2.json")]), 0)
+        self.assertIn("assist at threshold 0.9000: held-out boosted", o3.getvalue())
+
+    def test_export_assist_cli_exit_codes_and_the_gate_cli_on_its_output(self):
+        dpath, mpath, meta = self.write_inputs(separable_rows())
+        outp = os.path.join(self.tmp, "y", "candidate-real-v1-assist.json")
+        base = ["--dataset", dpath, "--manifest", mpath, "--meta", meta, "--weights", self.shadow, "--out", outp]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(export_assist.main(base + ["--threshold", "0.3"]), 1)      # outside [0.5, 1]
+            self.assertFalse(os.path.exists(outp))
+            self.assertEqual(export_assist.main(base + ["--threshold", "0.9"]), 0)
+        stem = outp[:-5]
+        with contextlib.redirect_stdout(io.StringIO()) as o:
+            self.assertEqual(gate.main(["--for", "assist", "--report", stem + ".eval-report.json", "--weights", outp,
+                                        "--manifest", stem + ".manifest.json", "--meta", stem + ".meta.json"]), 0)
+        self.assertIn("ASSIST GATE PASSED", o.getvalue())
+        # a dataset where the network would boost false howls too: refused with exit 1, nothing left behind
+        dpath2, mpath2, meta2 = self.write_inputs(separable_rows(bad_label0_high=3))
+        outp2 = os.path.join(self.tmp, "z", "candidate-real-v1-assist.json")
+        with contextlib.redirect_stdout(io.StringIO()) as o4:
+            self.assertEqual(export_assist.main(["--dataset", dpath2, "--manifest", mpath2, "--meta", meta2,
+                                                 "--weights", self.shadow, "--threshold", "0.9", "--out", outp2]), 1)
+        self.assertIn("ASSIST EXPORT REFUSED", o4.getvalue())
+        self.assertFalse(os.path.exists(outp2))
+
+
 class DeclaredAuthority(unittest.TestCase):
     def test_only_a_file_that_says_assist_with_a_valid_threshold_is_assist(self):
         self.assertEqual(gate.declared_authority({"authority": "assist", "assist_threshold": 0.9}), "assist")

@@ -106,7 +106,7 @@ chạy bình thường, chỉ là không có file để gửi.
 Hiện tại mô hình đó là **CHƯA HUẤN LUYỆN** (`untrained-fixture-v1`, trọng số ngẫu nhiên) nên
 con số **chưa có ý nghĩa gì**: nó chỉ chứng minh phần suy luận chạy ổn trên máy của bạn. Nó
 **không bao giờ** ảnh hưởng notch hay âm thanh (chạy ở chế độ "bóng": chỉ ghi, không
-quyết định), không hiện trên màn hình, và không có gì rời khỏi máy. Mô hình thật chỉ có
+quyết định — đó là quyền `shadow` của model chưa huấn luyện này; chỉ một model thật qua cổng `assist` mới có thể làm sâu độ sâu khởi điểm của notch, xem lane C2 ở mục AI bên dưới), không hiện trên màn hình, và không có gì rời khỏi máy. Mô hình thật chỉ có
 sau khi đủ dữ liệu GOOD/FALSE từ các buổi chạy.
 
 ## Soundcheck đo chủ động — nút `ĐO` (1.3.0)
