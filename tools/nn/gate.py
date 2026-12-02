@@ -267,9 +267,15 @@ def declared_authority(doc):
     return "shadow"
 
 
-def check_assist(report, weights_path, thresholds=THRESHOLDS):
+def check_assist(report, weights_path, meta=None, thresholds=THRESHOLDS):
     """The extra conditions of `--for assist`. Returns the failed conditions (empty =
-    pass). Run it IN ADDITION to check(): it does not repeat the shadow gate."""
+    pass). Run it IN ADDITION to check(): it does not repeat the shadow gate.
+
+    Provenance: the assist file is derived from a SHADOW file (same network, authority
+    fields added). The assist report and the training metadata must both name that shadow
+    file's sha256 (`derived_from_weights_sha256`), agree with each other, and not name the
+    assist file itself; the report must carry the train-side threshold
+    (`assist_threshold_train`) and it must be the one the weights file declares."""
     t = thresholds
     fails = []
     try:
@@ -294,6 +300,31 @@ def check_assist(report, weights_path, thresholds=THRESHOLDS):
                 fails.append("assist report was made for different weights (sha256 mismatch)")
         except OSError as exc:
             fails.append("cannot read weights file %s (%s)" % (weights_path, exc))
+    # provenance: assist file <- shadow file, named by both the report and the metadata
+    def is_sha(v):
+        return isinstance(v, str) and len(v) == 64 and all(c in "0123456789abcdef" for c in v)
+
+    rep_der = report.get("derived_from_weights_sha256")
+    meta_der = meta.get("derived_from_weights_sha256") if isinstance(meta, dict) else None
+    if not isinstance(meta, dict):
+        fails.append("training metadata is mandatory for an assist model (it names the shadow weights)")
+    links = [("report", rep_der)] + ([("training metadata", meta_der)] if isinstance(meta, dict) else [])
+    for what, v in links:
+        if not is_sha(v):
+            fails.append("%s: missing or malformed derived_from_weights_sha256 "
+                         "(the shadow weights this assist file came from)" % what)
+    if is_sha(rep_der) and is_sha(meta_der) and rep_der != meta_der:
+        fails.append("derived_from_weights_sha256 in the report does not match the training metadata")
+    if rep_der is not None and rep_der == rep_w:
+        fails.append("derived_from_weights_sha256 is the assist file itself (it must name the shadow file)")
+    # the threshold was selected on the train side and written into the report
+    ok_t, train_thr = _get(report, "assist_threshold_train")
+    if not ok_t or train_thr is None:
+        fails.append("missing field assist_threshold_train (the train-side selection)")
+    elif not valid_assist_threshold(train_thr):
+        fails.append("report assist_threshold_train %r is not a valid threshold" % (train_thr,))
+    elif valid_assist_threshold(thr) and float(train_thr) != float(thr):
+        fails.append("report assist_threshold_train %r (selected on the train side) differs from the one the weights file says, %r" % (train_thr, thr))
     ok, block = _get(report, "assist")
     if not ok or not isinstance(block, dict):
         return fails + ["missing field assist (the report was not made with an assist threshold)"]
@@ -343,7 +374,13 @@ def check_files_for(kind, report_path, weights_path, manifest_path=None, meta_pa
             report = load_json(report_path)
         except (OSError, ValueError):
             return fails            # check_files already said so
-        fails = fails + check_assist(report, weights_path)
+        meta = None
+        if meta_path:
+            try:
+                meta = load_json(meta_path)
+            except (OSError, ValueError):
+                meta = None          # check_files already said so
+        fails = fails + check_assist(report, weights_path, meta)
     return fails
 
 

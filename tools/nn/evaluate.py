@@ -120,9 +120,9 @@ def suggest_assist_threshold(scores, labels, precision=gate.THRESHOLDS["assist_m
                              min_rows=1):
     """The LOWEST threshold (a distinct score on this side, inside the app's accepted
     range) at which rows scoring >= it have precision >= `precision` over at least
-    `min_rows` rows; None when there is none. Pick it on the TRAIN side and measure it
-    on the held-out side: that is what export_assist.py reports. Only a suggestion --
-    the human passes --threshold."""
+    `min_rows` rows; None when there is none. Evaluate writes it into the report as
+    assist_threshold_train and export_assist.py takes it from there: nobody supplies a
+    threshold, so retrying cannot tune it against the held-out sessions."""
     cands = sorted({s for s in scores if s is not None and math.isfinite(s)
                     and gate.ASSIST_MIN_THRESHOLD <= s <= gate.ASSIST_MAX_THRESHOLD})
     for c in cands:
@@ -201,6 +201,11 @@ def evaluate(rows, weights, weights_path, dataset_sha, retention=gate.RETENTION)
         for tag, want_held in (("train_side", False), ("heldout", True)):
             idx = [i for i, r in enumerate(rows) if (r["session_id"] in held_set) == want_held]
             assist[tag] = assist_at_threshold([model[i] for i in idx], [rows[i]["label"] for i in idx], thr)
+    # The ONE assist threshold export_assist.py will use: picked on the TRAIN sessions
+    # only (never looks at a held-out row), None when no train-side threshold qualifies.
+    tr_idx = [i for i, r in enumerate(rows) if r["session_id"] not in held_set]
+    assist_threshold_train = suggest_assist_threshold([model[i] for i in tr_idx],
+                                                      [rows[i]["label"] for i in tr_idx])
     return {
         "report_version": 1,
         "dataset_sha256": dataset_sha,
@@ -217,6 +222,7 @@ def evaluate(rows, weights, weights_path, dataset_sha, retention=gate.RETENTION)
         "heldout": held,
         "train_side": train,           # for spotting overfitting; the gate reads only `heldout`
         "assist": assist,              # lane C2; threshold None unless the weights declare assist
+        "assist_threshold_train": assist_threshold_train,   # lane C2; selected on the train side only
         "thresholds_used": dict(gate.THRESHOLDS),
         "inference": "tools/nn/reference_forward.py (same arithmetic as CandidateClassifier.cpp)",
     }
@@ -253,9 +259,7 @@ def main(argv):
             a["threshold"], hh["boost_rows"], hh["boost_label1"], fmt(hh["precision"])))
     else:
         # A suggestion from the TRAIN side only; export_assist.py measures it on the held-out side.
-        held_set = set(report["split"]["heldout_sessions"])
-        tr = [(ref.score(weights, r["raw"]), r["label"]) for r in rows if r["session_id"] not in held_set]
-        s = suggest_assist_threshold([x for x, _ in tr], [y for _, y in tr])
+        s = report["assist_threshold_train"]
         print("assist: weights declare no assist authority; train-side threshold with precision >= %.2f: %s"
               % (gate.THRESHOLDS["assist_min_precision"], "none" if s is None else "%.4f" % s))
     print("wrote %s" % args.out)

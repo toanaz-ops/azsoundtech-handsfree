@@ -1410,10 +1410,20 @@ class AssistFixtures(TempDirCase):
     def manifest(self, rows):
         return {"dataset_sha256": self.dsha, "sources": {"real": len(rows)}, "rows": len(rows)}
 
-    def export(self, rows, threshold=0.9, out=None):
+    def shadow_report(self, rows):
+        """The eval report of the SHADOW file, as evaluate.py writes it."""
+        return evaluate.evaluate(rows, ref.load_weights(self.shadow), self.shadow, self.dsha)
+
+    def export(self, rows, out=None, mutate_meta=None, mutate_report=None):
         out = out or os.path.join(self.tmp, "out", "candidate-real-v1-assist.json")
-        fails = export_assist.export_assist(rows, self.shadow, self.dsha, self.manifest(rows), self.meta,
-                                            threshold, out)
+        meta = copy.deepcopy(self.meta)
+        if mutate_meta:
+            mutate_meta(meta)
+        report = self.shadow_report(rows)
+        if mutate_report:
+            mutate_report(report)
+        fails = export_assist.export_assist(rows, self.shadow, self.dsha, self.manifest(rows), meta,
+                                            report, out)
         return fails, out
 
 
@@ -1445,7 +1455,11 @@ class AssistGate(AssistFixtures):
         for suffix in (".eval-report.json", ".manifest.json", ".meta.json"):
             self.assertTrue(os.path.isfile(stem + suffix), suffix)
         doc = read_json(out)
-        self.assertEqual((doc["authority"], doc["assist_threshold"]), ("assist", 0.9))
+        self.assertEqual(doc["authority"], "assist")
+        # the threshold is the TRAIN-side one the shadow evaluation wrote, not a hand-supplied number
+        self.assertEqual(doc["assist_threshold"], self.shadow_report(separable_rows())["assist_threshold_train"])
+        self.assertEqual(report["assist_threshold_train"], doc["assist_threshold"])
+        self.assertEqual(report["derived_from_weights_sha256"], gate.sha256_file(self.shadow))
         self.assertEqual(report["weights_sha256"], gate.sha256_file(out))
         self.assertGreaterEqual(report["assist"]["heldout"]["boost_rows"], 60)
         self.assertEqual(report["assist"]["heldout"]["precision"], 1.0)
@@ -1470,9 +1484,9 @@ class AssistGate(AssistFixtures):
         # boosted held-out rows are 3 false per 20 true -> precision 0.87 < 0.95
         rows = separable_rows(bad_label0_high=3)
         fails, out = self.export(rows)
-        self.assertTrue(any("precision" in f for f in fails), fails)
+        self.assertTrue(any("no train-side assist threshold" in f for f in fails), fails)
         self.assertFalse(os.path.exists(out))
-        self.assertEqual(os.listdir(os.path.dirname(out)), [])
+        self.assertFalse(os.path.exists(os.path.dirname(out)))
 
     def test_fewer_than_sixty_boosted_heldout_rows_refuses(self):
         rows = separable_rows(per_label=20, bad_label1_low=15)    # only 5 label-1 rows per session reach 0.9
@@ -1488,11 +1502,48 @@ class AssistGate(AssistFixtures):
         self.assertTrue(any("not all real" in f for f in fails), fails)
         self.assertFalse(os.path.exists(out))
 
-    def test_threshold_outside_the_range_is_refused_before_anything_is_written(self):
+    def test_a_report_without_a_valid_train_side_threshold_is_refused_before_anything_is_written(self):
         rows = separable_rows()
-        for bad in (0.49, 1.01, float("nan"), float("inf"), -1.0):
-            fails, out = self.export(rows, threshold=bad)
-            self.assertTrue(any("not a number in" in f for f in fails), (bad, fails))
+        for bad in (0.49, 1.01, float("nan"), float("inf"), -1.0, None, "0.9", True):
+            fails, out = self.export(rows, mutate_report=lambda r, b=bad: r.update(assist_threshold_train=b))
+            self.assertTrue(any("no train-side assist threshold" in f for f in fails), (bad, fails))
+            self.assertFalse(os.path.exists(os.path.dirname(out)))
+        fails, out = self.export(rows, mutate_report=lambda r: r.pop("assist_threshold_train"))
+        self.assertTrue(any("no train-side assist threshold" in f for f in fails), fails)
+
+    def test_the_threshold_comes_from_the_train_side_only(self):
+        rows = separable_rows()
+        rep = self.shadow_report(rows)
+        held = set(rep["split"]["heldout_sessions"])
+        wts = ref.load_weights(self.shadow)
+        train_scores = [ref.score(wts, r["raw"]) for r in rows if r["session_id"] not in held]
+        train_labels = [r["label"] for r in rows if r["session_id"] not in held]
+        self.assertEqual(rep["assist_threshold_train"],
+                         evaluate.suggest_assist_threshold(train_scores, train_labels))
+        self.assertIsNotNone(rep["assist_threshold_train"])
+        # spoiling the held-out rows cannot move it
+        spoiled = [dict(r, label=0) if r["session_id"] in held else r for r in rows]
+        self.assertEqual(self.shadow_report(spoiled)["assist_threshold_train"], rep["assist_threshold_train"])
+
+    def test_a_meta_that_does_not_belong_to_the_weights_is_refused(self):
+        rows = separable_rows()
+        for what, mutate in (("wrong sha", lambda m: m.update(weights_sha256="e" * 64)),
+                             ("no sha", lambda m: m.pop("weights_sha256")),
+                             ("not hex", lambda m: m.update(weights_sha256="zz")),
+                             ("not a string", lambda m: m.update(weights_sha256=None))):
+            fails, out = self.export(rows, mutate_meta=mutate)
+            self.assertTrue(any("training metadata" in f and "weights" in f for f in fails), (what, fails))
+            self.assertFalse(os.path.exists(os.path.dirname(out)), what)
+
+    def test_a_shadow_report_for_other_weights_or_another_dataset_is_refused(self):
+        rows = separable_rows()
+        for key, text in (("weights_sha256", "evaluation report was made for different weights"),
+                          ("dataset_sha256", "evaluation report was made on a different dataset")):
+            fails, out = self.export(rows, mutate_report=lambda r, k=key: r.update({k: "e" * 64}))
+            self.assertTrue(any(text in f for f in fails), (key, fails))
+            self.assertFalse(os.path.exists(os.path.dirname(out)))
+            fails, out = self.export(rows, mutate_report=lambda r, k=key: r.pop(k))
+            self.assertTrue(any(text in f for f in fails), (key, "missing", fails))
             self.assertFalse(os.path.exists(os.path.dirname(out)))
 
     def test_untrained_and_synthetic_ids_can_never_be_exported_as_assist(self):
@@ -1512,9 +1563,13 @@ class AssistGate(AssistFixtures):
 
     def test_check_assist_fails_closed_one_condition_at_a_time(self):
         report, out = self.good()
+        meta0 = read_json(out[:-5] + ".meta.json")
 
-        def fails_for(mutate_report=None, mutate_weights=None):
+        def fails_for(mutate_report=None, mutate_weights=None, mutate_meta=None):
             r = copy.deepcopy(report)
+            m = copy.deepcopy(meta0)
+            if mutate_meta:
+                mutate_meta(m)
             if mutate_report:
                 mutate_report(r)
             path = out
@@ -1524,10 +1579,27 @@ class AssistGate(AssistFixtures):
                 path = os.path.join(self.tmp, "mutated.json")
                 write_json(path, doc)
                 r["weights_sha256"] = gate.sha256_file(path)      # keep the hash honest: test ONE thing
-            return gate.check_assist(r, path)
+            return gate.check_assist(r, path, m)
 
         self.assertEqual(fails_for(), [])
         self.assertTrue(any("different weights" in f for f in fails_for(lambda r: r.update(weights_sha256="0" * 64))))
+        # the links between the assist file, the shadow file it came from, the report and the metadata
+        self.assertTrue(any("derived_from_weights_sha256" in f and "report" in f
+                            for f in fails_for(lambda r: r.pop("derived_from_weights_sha256"))))
+        self.assertTrue(any("derived_from_weights_sha256" in f and "metadata" in f
+                            for f in fails_for(mutate_meta=lambda m: m.pop("derived_from_weights_sha256"))))
+        self.assertTrue(any("does not match" in f and "derived_from_weights_sha256" in f
+                            for f in fails_for(lambda r: r.update(derived_from_weights_sha256="e" * 64))))
+        self.assertTrue(any("derived_from_weights_sha256" in f for f in fails_for(
+            mutate_meta=lambda m: m.update(derived_from_weights_sha256="nothex"))))
+        self.assertTrue(any("is the assist file itself" in f for f in fails_for(
+            lambda r: r.update(derived_from_weights_sha256=r["weights_sha256"]),
+            mutate_meta=lambda m: m.update(derived_from_weights_sha256=m["weights_sha256"]))))
+        self.assertTrue(any("assist_threshold_train" in f and "missing" in f
+                            for f in fails_for(lambda r: r.pop("assist_threshold_train"))))
+        self.assertTrue(any("assist_threshold_train" in f and "weights file says" in f
+                            for f in fails_for(lambda r: r.update(assist_threshold_train=0.55))))
+        self.assertTrue(any("training metadata is mandatory" in f for f in gate.check_assist(report, out, None)))
         self.assertTrue(any("missing field assist" in f for f in fails_for(lambda r: r.pop("assist"))))
         self.assertTrue(any("does not declare authority" in f
                             for f in fails_for(mutate_weights=lambda d: d.pop("authority"))))
@@ -1580,6 +1652,12 @@ class AssistCommandLine(AssistFixtures):
         write_json(meta, {"dataset_sha256": real, "weights_sha256": gate.sha256_file(self.shadow)})
         return dpath, mpath, meta
 
+    def shadow_report_file(self, dpath, name="shadow-report.json"):
+        rpath = os.path.join(self.tmp, name)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(evaluate.main(["--dataset", dpath, "--weights", self.shadow, "--out", rpath]), 0)
+        return rpath
+
     def test_evaluate_prints_a_suggestion_for_a_shadow_file_and_the_assist_line_for_an_assist_file(self):
         dpath, mpath, meta = self.write_inputs(separable_rows())
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -1588,36 +1666,63 @@ class AssistCommandLine(AssistFixtures):
         self.assertIn("weights declare no assist authority; train-side threshold", out.getvalue())
         self.assertNotIn("train-side threshold with precision >= 0.95: none", out.getvalue())
         outp = os.path.join(self.tmp, "x", "candidate-real-v1-assist.json")
+        rpath = self.shadow_report_file(dpath)
         with contextlib.redirect_stdout(io.StringIO()) as o2:
             self.assertEqual(export_assist.main(["--dataset", dpath, "--manifest", mpath, "--meta", meta,
-                                                 "--weights", self.shadow, "--threshold", "0.9", "--out", outp]), 0)
+                                                 "--weights", self.shadow, "--report", rpath, "--out", outp]), 0)
         self.assertIn("ASSIST EXPORT OK", o2.getvalue())
+        thr = read_json(rpath)["assist_threshold_train"]
         with contextlib.redirect_stdout(io.StringIO()) as o3:
             self.assertEqual(evaluate.main(["--dataset", dpath, "--weights", outp,
                                             "--out", os.path.join(self.tmp, "r2.json")]), 0)
-        self.assertIn("assist at threshold 0.9000: held-out boosted", o3.getvalue())
+        self.assertIn("assist at threshold %.4f: held-out boosted" % thr, o3.getvalue())
 
     def test_export_assist_cli_exit_codes_and_the_gate_cli_on_its_output(self):
         dpath, mpath, meta = self.write_inputs(separable_rows())
         outp = os.path.join(self.tmp, "y", "candidate-real-v1-assist.json")
-        base = ["--dataset", dpath, "--manifest", mpath, "--meta", meta, "--weights", self.shadow, "--out", outp]
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(export_assist.main(base + ["--threshold", "0.3"]), 1)      # outside [0.5, 1]
+        rpath = self.shadow_report_file(dpath)
+        base = ["--dataset", dpath, "--manifest", mpath, "--meta", meta, "--weights", self.shadow,
+                "--report", rpath, "--out", outp]
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):                    # there is no --threshold any more
+                export_assist.main(base + ["--threshold", "0.9"])
             self.assertFalse(os.path.exists(outp))
-            self.assertEqual(export_assist.main(base + ["--threshold", "0.9"]), 0)
+            self.assertEqual(export_assist.main(base), 0)
         stem = outp[:-5]
         with contextlib.redirect_stdout(io.StringIO()) as o:
             self.assertEqual(gate.main(["--for", "assist", "--report", stem + ".eval-report.json", "--weights", outp,
                                         "--manifest", stem + ".manifest.json", "--meta", stem + ".meta.json"]), 0)
         self.assertIn("ASSIST GATE PASSED", o.getvalue())
-        # a dataset where the network would boost false howls too: refused with exit 1, nothing left behind
+        # a meta from another model: refused with exit 1, nothing left behind
+        bad_meta = os.path.join(self.tmp, "other.meta.json")
+        write_json(bad_meta, {"dataset_sha256": ds.sha256_file(dpath), "weights_sha256": "e" * 64})
+        outb = os.path.join(self.tmp, "w", "candidate-real-v1-assist.json")
+        with contextlib.redirect_stdout(io.StringIO()) as ob:
+            self.assertEqual(export_assist.main(["--dataset", dpath, "--manifest", mpath, "--meta", bad_meta,
+                                                 "--weights", self.shadow, "--report", rpath, "--out", outb]), 1)
+        self.assertIn("ASSIST EXPORT REFUSED", ob.getvalue())
+        self.assertFalse(os.path.exists(outb))
+        # a dataset where the network would boost false howls too: refused with exit 1, nothing left behind,
+        # and the refusal does not print held-out numbers (the threshold is not tunable by retrying)
         dpath2, mpath2, meta2 = self.write_inputs(separable_rows(bad_label0_high=3))
         outp2 = os.path.join(self.tmp, "z", "candidate-real-v1-assist.json")
+        rpath2 = self.shadow_report_file(dpath2, "shadow-report2.json")
         with contextlib.redirect_stdout(io.StringIO()) as o4:
             self.assertEqual(export_assist.main(["--dataset", dpath2, "--manifest", mpath2, "--meta", meta2,
-                                                 "--weights", self.shadow, "--threshold", "0.9", "--out", outp2]), 1)
+                                                 "--weights", self.shadow, "--report", rpath2,
+                                                 "--out", outp2]), 1)
         self.assertIn("ASSIST EXPORT REFUSED", o4.getvalue())
         self.assertFalse(os.path.exists(outp2))
+        # precision / row-count refusals from the held-out gate print no numbers
+        dpath3, mpath3, meta3 = self.write_inputs(separable_rows(per_label=20, bad_label1_low=15))
+        rpath3 = self.shadow_report_file(dpath3, "shadow-report3.json")
+        outp3 = os.path.join(self.tmp, "v", "candidate-real-v1-assist.json")
+        with contextlib.redirect_stdout(io.StringIO()) as o5:
+            self.assertEqual(export_assist.main(["--dataset", dpath3, "--manifest", mpath3, "--meta", meta3,
+                                                 "--weights", self.shadow, "--report", rpath3, "--out", outp3]), 1)
+        self.assertIn("held-out assist condition not met", o5.getvalue())
+        self.assertNotIn("need >= 60", o5.getvalue())
+        self.assertNotRegex(o5.getvalue(), r"only \d+ held-out")
 
 
 class DeclaredAuthority(unittest.TestCase):
@@ -1682,6 +1787,19 @@ class AssistEmbeddedModelGate(AssistFixtures):
         write_json(p, doc)
         self.assertTrue(any("sha256 mismatch" in x or "different weights" in x
                             for x in check_embedded_models.check_models_dir(d)))
+
+    def test_an_assist_model_whose_metadata_names_no_shadow_parent_is_not_allowed(self):
+        fails, out = self.export(separable_rows())
+        self.assertEqual(fails, [])
+        d = os.path.join(self.tmp, "embed2")
+        os.makedirs(d)
+        for suffix in (".json", ".eval-report.json", ".manifest.json", ".meta.json"):
+            shutil.copy(out[:-5] + suffix, d)
+        mp = os.path.join(d, os.path.basename(out)[:-5] + ".meta.json")
+        meta = read_json(mp)
+        meta.pop("derived_from_weights_sha256")
+        write_json(mp, meta)
+        self.assertTrue(any("derived_from_weights_sha256" in p for p in check_embedded_models.check_models_dir(d)))
 
     def test_untrained_and_synthetic_models_can_never_be_assist(self):
         for name in ("untrained-fixture-v1", "untrained-evil", "synthetic-bootstrap-v0"):

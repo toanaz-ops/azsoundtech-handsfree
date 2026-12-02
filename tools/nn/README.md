@@ -162,14 +162,14 @@ kẹp, không đụng Soundcheck, chỉ ở AUTO, và chỉ khi chế độ AI l
 
 | File | Việc |
 |---|---|
-| `evaluate.py` | in thêm một gợi ý: ngưỡng thấp nhất trên **tập huấn luyện** cho độ chính xác ≥ 0,95. Chỉ là gợi ý. |
-| `gate.py --for assist` | chạy cổng shadow (không đổi, không ngưỡng nào bị nới) **và** cổng assist (D5): trên các session giữ lại, ≥ **60** dòng mạng sẽ boost (điểm ≥ ngưỡng) và ≥ **95 %** trong đó là hú thật (nhãn 1); file trọng số phải khai `authority: assist` + ngưỡng hợp lệ và báo cáo phải đo đúng ngưỡng đó, đúng file đó (sha256). Chỉ dữ liệu thật. |
-| `export_assist.py` | **đường duy nhất ghi `authority: assist`**: chép model shadow, thêm hai trường, đánh giá lại **chính file mới** (sha256 của nó vào báo cáo), ghi `<tên>.eval-report.json` / `.manifest.json` / `.meta.json` cạnh nó, chạy `gate.py --for assist`; trượt thì xoá hết những gì đã ghi và thoát 1. Từ chối id `untrained-*` / `synthetic-*`. |
+| `evaluate.py` | ghi vào báo cáo `assist_threshold_train`: ngưỡng thấp nhất trên **tập huấn luyện** (không nhìn một dòng held-out nào) cho độ chính xác ≥ 0,95, hoặc `null` nếu không có; in ra cùng giá trị. Đây là **nguồn duy nhất** của ngưỡng. |
+| `gate.py --for assist` | chạy cổng shadow (không đổi, không ngưỡng nào bị nới) **và** cổng assist (D5): trên các session giữ lại, ≥ **60** dòng mạng sẽ boost (điểm ≥ ngưỡng) và ≥ **95 %** trong đó là hú thật (nhãn 1); file trọng số phải khai `authority: assist` + ngưỡng hợp lệ và báo cáo phải đo đúng ngưỡng đó, đúng file đó (sha256), mang `assist_threshold_train` bằng ngưỡng của file trọng số, và cả báo cáo lẫn `.meta.json` phải nêu cùng một `derived_from_weights_sha256` (sha256 của file shadow gốc, khác file assist). Thiếu hay lệch một mắt xích thì trượt. Chỉ dữ liệu thật. |
+| `export_assist.py` | **đường duy nhất ghi `authority: assist`**: từ chối trừ khi `.meta.json` và báo cáo shadow (`--report`) đều thuộc đúng file `--weights` (sha256) và báo cáo đo trên đúng `--dataset`; lấy ngưỡng từ `assist_threshold_train` của báo cáo đó (không có tham số `--threshold`, nên thử lại không dò được ngưỡng theo tập giữ lại); chép model shadow, thêm hai trường, đánh giá lại **chính file mới** (sha256 của nó vào báo cáo), ghi `<tên>.eval-report.json` / `.manifest.json` / `.meta.json` cạnh nó, chạy `gate.py --for assist`; trượt thì xoá hết những gì đã ghi và thoát 1 (lời từ chối không in số held-out). Từ chối id `untrained-*` / `synthetic-*`. |
 | `check_embedded_models.py` | thêm: model nhúng khai `assist` mà thiếu báo cáo assist khớp sha thì trượt; `untrained-*` / `synthetic-*` mà khai `assist` thì trượt; `authority` lạ thì trượt. |
 
 ```bash
-# sau bước 1-4 ở trên (model shadow candidate-v1 đã qua cổng shadow); chọn ngưỡng trên tập huấn luyện (evaluate in gợi ý)
-python tools/nn/export_assist.py --dataset tools/nn/out/real/dataset.jsonl --manifest tools/nn/out/real/manifest.json --meta tools/nn/out/real/candidate-v1.meta.json --weights tools/nn/out/real/candidate-v1.json --threshold 0.93 --out tools/nn/out/real/candidate-v1-assist.json
+# sau bước 1-4 ở trên (model shadow candidate-v1 đã qua cổng shadow; --report là báo cáo evaluate.py của chính file đó)
+python tools/nn/export_assist.py --dataset tools/nn/out/real/dataset.jsonl --manifest tools/nn/out/real/manifest.json --meta tools/nn/out/real/candidate-v1.meta.json --weights tools/nn/out/real/candidate-v1.json --report tools/nn/out/real/candidate-v1.eval-report.json --out tools/nn/out/real/candidate-v1-assist.json
 ```
 
 Thành công cho ra `candidate-v1-assist.json` + ba file cạnh nó. Nhúng nó vào app vẫn là một PR mã app riêng như phần
