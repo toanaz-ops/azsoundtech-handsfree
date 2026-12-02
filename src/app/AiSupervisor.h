@@ -39,9 +39,11 @@
 
 //==============================================================================
 // Ceilings per actor (spec section 2). ONE place; raise them here and nowhere
-// else. L3a: the LLM may only SUGGEST (L3c raises it to Act), the network may
-// only run in the shadow (phase C2 raises it, behind the assist gate).
-constexpr AiMode kLlmAiCeiling     = AiMode::Suggest;
+// else. L3c raised the LLM's ceiling to Act: it may apply its own VALIDATED proposals
+// (validateApply with AiApplySource::Autonomous), only while the operator asked for Act
+// and no circuit breaker has demoted it. The network may only run in the shadow (phase C2
+// raises it, behind the assist gate).
+constexpr AiMode kLlmAiCeiling     = AiMode::Act;
 // The network's ceiling with NO assist-authority model loaded (the shipped state).
 // With one, MainComponent calls setNetworkCeiling (networkAiCeiling (true)).
 constexpr AiMode kNetworkAiCeiling = AiMode::Shadow;
@@ -50,6 +52,8 @@ constexpr AiMode kNetworkAiCeiling = AiMode::Shadow;
 // Log event shapers (schema 4). Pure. MainComponent's static wrappers of the
 // same names delegate here, so the supervisor does not depend on MainComponent.
 [[nodiscard]] juce::var aiModeEventToVar (AiMode requested, AiMode effectiveLlm, AiMode effectiveNetwork);
+/** Lane L3c: Act was taken back to Suggest. An `ai_mode` line with `from` / `to` / `cause`. */
+[[nodiscard]] juce::var aiModeDemotionEventToVar (AiDemotion cause, AiMode effectiveNetwork);
 [[nodiscard]] juce::var aiCallEventToVar (const juce::String& trigger, std::uint32_t generation,
                                           double ms, const juce::String& status, const AiUsage* usage);
 [[nodiscard]] juce::var aiProposalEventToVar (std::uint32_t generation, const AiProposal& proposal);
@@ -133,6 +137,17 @@ private:
 };
 
 //==============================================================================
+// Lane L3c: what the model is TOLD about the limits it is held to (the C++ ones are the only ones that
+// bound the audio). Keyed by GLOBAL nid; absent = 0.
+struct AiAutonomyView
+{
+    int appliedInWindow = 0;
+    std::map<std::uint32_t, int> deepenLockedS;   // seconds until an autonomous deepen of the notch is allowed
+    std::map<std::uint32_t, int> offLimitsS;      // seconds the notch stays off-limits after a human undo
+    std::map<std::uint32_t, int> holdsUsed;       // D20: autonomous holds of the notch in the last hour
+};
+
+//==============================================================================
 enum class AiTrigger : std::uint8_t { RecurringBin, AtCeiling, Heartbeat, Manual };
 [[nodiscard]] const char* aiTriggerName (AiTrigger trigger) noexcept;
 
@@ -191,7 +206,7 @@ public:
     static_assert (kWatchdogMs >= kSuperviseDeadlineS * 1000 + 10000, "watchdog must outlast the sidecar deadline");
     static constexpr int          kMaxPersistedCallStarts = 12;
     static constexpr std::int64_t kFutureToleranceMs   = 60 * 1000;   // a persisted start further ahead than this is dropped
-    static constexpr int          kPauseAfterFailures  = 3;
+    static constexpr int          kPauseAfterFailures  = kAiFailureBreakerCount;
     static constexpr int          kMaxSlots            = 16;
     static constexpr int          kMaxNotchesPerSlot   = 32;
     static constexpr const char*  kStateFileName       = "supervisor-state.json";
@@ -234,6 +249,20 @@ public:
         call in flight and make its result stale. */
     void invalidate();
 
+    /** Lane L3c: a world-changing event WITH its cause (device restart, preset load, CLEAR ALL, engine mode,
+        lane M measuring). Does what invalidate() does and, while the effective LLM mode is Act, also demotes it to
+        Suggest (a visible, logged circuit breaker). D20: these situational demotions are re-enterable by the
+        operator; only the judgement breakers (3 failed turns, 3 human undos) lock Act for the session. MainComponent calls this at those
+        sites; invalidate() alone (mode changes, consent withdrawal, tests) never demotes. */
+    void noteWorldEvent (AiDemotion cause);
+
+    /** Lane L3c: true once a JUDGEMENT breaker (3 failed turns / 3 human undos of autonomous entries, in ANY mode)
+        took Act away: it cannot be selected again until the app restarts. */
+    [[nodiscard]] bool actLocked() const noexcept { return actLocked_; }
+    [[nodiscard]] std::optional<AiDemotion> lastDemotion() const noexcept { return lastDemotion_; }
+    /** Called (message thread) AFTER the mode was set to Suggest and the `ai_mode` line was written. */
+    std::function<void (AiDemotion)> onModeDemoted;
+
     /** invalidate() for good; later tick() calls do nothing. Idempotent. */
     void shutdown();
 
@@ -252,16 +281,19 @@ public:
 
     // --- lane L3b: apply and undo (message thread) ---------------------------
     // The ONLY way a proposal changes a notch. Part 2's APPLY button calls
-    // applyShownProposal (id, HumanClick); the self-apply source is refused below
-    // Act, which kLlmAiCeiling holds at Suggest until lane L3c.
+    // applyShownProposal (id) (a human click); the self-apply source (lane L3c: onResult
+    // applies with Autonomous, in Act only) is refused below Act and held to the
+    // autonomous limits of validateApply.
     //
     // Re-reads the live state NOW (not the last tick's), runs validateApply, then the
     // controller's own re-validation under its lock. On success the proposal leaves
     // the book (its fate is the ai_decision "applied" line) and a ledger entry is
     // created.
-    // No default for `source`: every caller states who is applying (a default HumanClick made a forgotten
-    // argument look like a person's click).
-    AiApplyLedger::ApplyOutcome applyShownProposal (std::uint32_t proposalId, AiApplySource source);
+    // D20: the PUBLIC door is the operator's. The Autonomous source is not an argument any more: the only
+    // production caller is the auto-apply loop in onResult (a private method), so a second production door
+    // does not compile. `applyAutonomousForTest` is the named test seam (the structural test keeps it out of src/).
+    AiApplyLedger::ApplyOutcome applyShownProposal (std::uint32_t proposalId);
+    AiApplyLedger::ApplyOutcome applyAutonomousForTest (std::uint32_t proposalId) { return applyImpl (proposalId, AiApplySource::Autonomous); }
     AiApplyLedger::UndoOutcome undoAiEntry (std::uint32_t entryId);
     /** Why an undo would be refused right now (lane M measuring, engine in SOUNDCHECK), else None. Fresh read. */
     [[nodiscard]] AiApplyLedger::Block undoBlock() const;
@@ -301,7 +333,8 @@ public:
     /** The exact state-file text for a snapshot (see the brief for the shape).
         Only finite, rounded values; at most 16 slots / 32 notches; no repeated nid. */
     [[nodiscard]] static juce::String buildStateJson (const AiStateSnapshot& state, std::uint32_t generation,
-                                                      AiMode aiMode, AiTrigger trigger);
+                                                      AiMode aiMode, AiTrigger trigger,
+                                                      const AiAutonomyView* autonomy = nullptr);
 
     /** Merge the persisted call starts into the ones already held (never drops an in-process start).
         MainComponent calls it after the settings file is loaded. */
@@ -340,6 +373,11 @@ private:
     [[nodiscard]] std::int64_t wallNow() const;
     [[nodiscard]] bool spendLimitsAllow (std::int64_t nowMs) const;
     void failBeforeStart (AiTrigger trigger, std::uint32_t gen, std::int64_t nowMs);
+    void cancelWorld();                         // generation + epoch bump, cancels the call in flight (no demotion)
+    AiApplyLedger::ApplyOutcome applyImpl (std::uint32_t proposalId, AiApplySource source);
+    void demoteAct (AiDemotion cause);          // Act -> Suggest (for the rest of the session only when sticky)
+    void checkUndoBreaker();                    // F1: counts human undos of AUTONOMOUS entries in any mode; trips the sticky lock
+    [[nodiscard]] AiAutonomyView autonomyViewFor (const AiStateSnapshot& state) const;
 
     Environment env_;
     AiMode requested_ = AiMode::Shadow;
@@ -358,6 +396,9 @@ private:
     bool lastFailed_ = false;
     double binHzHint_ = 48000.0 / 2048.0;
 
+    bool actLocked_ = false;                     // lane L3c: a circuit breaker took Act away this session
+    std::optional<AiDemotion> lastDemotion_;
+
     std::optional<InFlight> inFlight_;
     std::optional<InFlight> lastCancelled_;
     std::int64_t lastTickMs_ = -1;
@@ -369,6 +410,9 @@ private:
     std::vector<std::int64_t> callStartsWall_;   // wall-clock epoch ms, ascending, newest kMaxPersistedCallStarts
     std::int64_t freezeStartMs_ = -1;            // monotonic; >= 0 while BYPASS / SOUNDCHECK / measuring froze the book
     int consecutiveFailures_ = 0;                // automatic calls ending failed/timeout in a row
+public:
+    [[nodiscard]] int consecutiveFailuresForTest() const noexcept { return consecutiveFailures_; }
+private:
 
     std::map<PlacementKey, std::deque<std::int64_t>> placements_;
     bool pendingRecurring_ = false, pendingManual_ = false;

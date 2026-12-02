@@ -807,13 +807,34 @@ def _state_enum(d: dict, key: str, allowed: tuple, what: str) -> str:
     return v
 
 
+LIMIT_KEYS = ("max_deepens_per_turn", "max_holds_per_turn", "max_releases_per_turn",
+              "max_actions_per_notch_per_turn", "max_applied_per_window", "window_s", "applied_in_window",
+              "deepen_gap_s", "min_release_gap_s", "undo_off_limits_s",
+              "max_holds_per_notch_per_window", "hold_window_s", "undo_breaker_count", "undo_breaker_window_s")
+NOTCH_LOCK_KEYS = ("deepen_locked_s", "off_limits_s", "holds_left")   # all three or none
+
+
+def _validate_limits(limits: object) -> None:
+    lim = _state_keys(limits, LIMIT_KEYS, "limits")
+    for k in LIMIT_KEYS:
+        _state_int(lim, k, 0, 10 ** 6, "limits")
+
+
 def validate_state(doc: object) -> dict:
     """Strict check of the app's state file; returns it. Anything unexpected is
     a StateError: unknown or missing keys, a wrong type (a bool is not a number),
     NaN / Infinity, a value out of range, more than 16 slots or 32 notches per
     slot, a repeated slot or notch id."""
-    top = _state_keys(doc, ("schema", "generation", "ai_mode", "engine_mode", "sample_rate",
-                            "bin_hz", "trigger", "slots"), "top level")
+    top_keys = ("schema", "generation", "ai_mode", "engine_mode", "sample_rate", "bin_hz", "trigger", "slots")
+    # Lane L3c: in Act the app also writes `limits` (what its validator will refuse) and, per notch, how long
+    # the AI is locked out of deepening / of any action on it. Optional, so a Suggest-mode file is unchanged.
+    if isinstance(doc, dict) and "limits" in doc:
+        top_keys += ("limits",)
+    top = _state_keys(doc, top_keys, "top level")
+    act_fields = "limits" in top
+    lock_flags: set = set()   # per notch: did it carry the lock fields
+    if "limits" in top:
+        _validate_limits(top["limits"])
     if not _is_int(top["schema"]) or top["schema"] != STATE_SCHEMA:
         raise StateError(f"state: schema must be {STATE_SCHEMA}")
     _state_int(top, "generation", 0, 2 ** 53, "top level")
@@ -840,9 +861,18 @@ def validate_state(doc: object) -> dict:
         if not isinstance(notches, list) or len(notches) > SUPERVISE_MAX_NOTCHES:
             raise StateError(f"state: notches must be a list of at most {SUPERVISE_MAX_NOTCHES}")
         for n in notches:
-            n = _state_keys(n, ("nid", "lane", "index", "hz", "q", "depth_db", "ceiling_db",
-                                "next_rung_db", "origin", "placed_by", "last_changed_by", "seen_s",
-                                "hold_s", "verdict"), "a notch")
+            notch_keys = ("nid", "lane", "index", "hz", "q", "depth_db", "ceiling_db",
+                          "next_rung_db", "origin", "placed_by", "last_changed_by", "seen_s",
+                          "hold_s", "verdict")
+            if isinstance(n, dict) and any(k in n for k in NOTCH_LOCK_KEYS):
+                notch_keys += NOTCH_LOCK_KEYS   # all or none
+                lock_flags.add(True)
+            else:
+                lock_flags.add(False)
+            n = _state_keys(n, notch_keys, "a notch")
+            for k in NOTCH_LOCK_KEYS:
+                if k in n:
+                    _state_int(n, k, 0, 10 ** 6, "notch")
             nid = _state_int(n, "nid", 0, 2 ** 32 - 1, "notch")
             if nid in seen_nids:
                 raise StateError("state: a notch id is repeated")
@@ -862,6 +892,10 @@ def validate_state(doc: object) -> dict:
             _state_num(n, "seen_s", 0.0, 1e8, "notch")
             _state_num(n, "hold_s", 0.0, 1e8, "notch")
             _state_enum(n, "verdict", VERDICTS, "notch")
+    # D20: the act-only fields travel with act mode and with nothing else. An act file without `limits` (an older
+    # app) would leave the model blind to the rules it is held to: refuse it rather than guess.
+    if act_fields != (top["ai_mode"] == "act") or lock_flags - {top["ai_mode"] == "act"}:
+        raise StateError("state: limits and the per-notch locks belong to ai_mode act, and only to it")
     return doc
 
 
@@ -904,6 +938,46 @@ the notch: the notch itself may be much older.
 silence at that frequency with no recurrence). ONLY when the slot's ring_risk is exactly "low": \
 "rising", "critical" and "na" (unknown) are all refused.
 - At most a few proposals per turn; call no_action when nothing is needed. Finish after recording."""
+
+ACT_SYSTEM_ADDENDUM = """
+
+When current_state.ai_mode is "act" the app APPLIES a proposal that passes its checks IMMEDIATELY, with no \
+human looking first (the operator can only take it back afterwards, and {undo_breaker_count} take-backs in \
+{undo_breaker_minutes} minutes switch you off for the session). So record only what you would be comfortable \
+having already happened, and prefer no_action. The app refuses, whatever you ask: more than \
+{max_deepens_per_turn} deepens, {max_holds_per_turn} holds or {max_releases_per_turn} releases in one turn; \
+more than {max_actions_per_notch_per_turn} action on any one notch in one turn; more than \
+{max_applied_per_window} applied actions in {window_minutes} minutes across the whole app ({applied_in_window} \
+already used); a notch deepened again within {deepen_gap_minutes} minutes; more than \
+{max_holds_per_notch_per_window} holds of one notch in {hold_window_minutes} minutes; releases less than \
+{min_release_gap_s} seconds apart. A notch with deepen_locked_s above 0 cannot be deepened for that many more \
+seconds; a notch with holds_left 0 cannot be held; a notch with off_limits_s above 0 is one the operator just \
+took an action back on: do not propose ANYTHING for it. Anything beyond a limit is shown to the operator as a \
+suggestion instead of being applied, which wastes a turn."""
+
+ACT_STATE_DESCRIPTION_SUFFIX = (" In act mode the state also carries `limits` (what the app refuses) and, per notch, "
+                                "deepen_locked_s, off_limits_s and holds_left.")
+
+
+def act_system_prompt(state: dict) -> str:
+    """The Suggest prompt, verbatim, plus (only in act mode) the addendum with the app's own numbers."""
+    lim = state["limits"]
+    return SUPERVISE_SYSTEM_PROMPT + ACT_SYSTEM_ADDENDUM.format(
+        undo_breaker_count=lim["undo_breaker_count"], undo_breaker_minutes=lim["undo_breaker_window_s"] // 60,
+        max_deepens_per_turn=lim["max_deepens_per_turn"], max_holds_per_turn=lim["max_holds_per_turn"],
+        max_releases_per_turn=lim["max_releases_per_turn"],
+        max_actions_per_notch_per_turn=lim["max_actions_per_notch_per_turn"],
+        max_applied_per_window=lim["max_applied_per_window"], window_minutes=lim["window_s"] // 60,
+        applied_in_window=lim["applied_in_window"], deepen_gap_minutes=lim["deepen_gap_s"] // 60,
+        max_holds_per_notch_per_window=lim["max_holds_per_notch_per_window"],
+        hold_window_minutes=lim["hold_window_s"] // 60, min_release_gap_s=lim["min_release_gap_s"])
+
+
+def act_tool_specs() -> dict:
+    specs = {k: dict(v) for k, v in SUPERVISE_TOOL_SPECS.items()}
+    specs["current_state"]["description"] += ACT_STATE_DESCRIPTION_SUFFIX
+    return specs
+
 
 SUPERVISE_USER_PROMPT = ("Review the current state (current_state) and the session log with the read-only "
                          "tools, then record your proposals with the recording tools, or call no_action.")
@@ -989,6 +1063,8 @@ class Supervisor:
         slot, notch = self._notches[nid]
         if notch["origin"] != "detector":
             return None, None, self._reject("not_detector_origin")
+        if notch.get("off_limits_s", 0) > 0:
+            return None, None, self._reject("notch_off_limits")   # lane L3c: the operator took an action on it back
         hz = args["expect_hz"]
         if not _is_num(hz) or abs(float(hz) - float(notch["hz"])) > float(self.state["bin_hz"]):
             return None, None, self._reject("frequency_mismatch")
@@ -1021,6 +1097,8 @@ class Supervisor:
             return self._reject("target_not_deeper")
         if float(target) < float(notch["ceiling_db"]):
             return self._reject("target_beyond_ceiling")
+        if notch.get("deepen_locked_s", 0) > 0:
+            return self._reject("deepen_locked")   # lane L3c: this notch was deepened by the AI too recently
         rung = notch["next_rung_db"]
         if rung is None or abs(float(target) - float(rung)) > RUNG_TOLERANCE_DB:
             allowed = ("none: this notch cannot be deepened" if rung is None
@@ -1029,6 +1107,9 @@ class Supervisor:
         return self._record({"tool": "propose_deepen", "nid": args["nid"],
                              "expect_hz": float(args["expect_hz"]), "target_db": float(target),
                              "reason": args["reason"]}, args["nid"])
+
+    def _notch_of(self, nid) -> dict:
+        return self._notches[nid][1]
 
     def propose_hold(self, args: dict) -> str:
         _, _, err = self._target(args, ("nid", "expect_hz", "hold_s", "reason"))
@@ -1039,6 +1120,8 @@ class Supervisor:
         hold = args["hold_s"]
         if not _is_int(hold) or not HOLD_S_MIN <= hold <= HOLD_S_MAX:
             return self._reject("bad_hold_s")
+        if self._notch_of(args["nid"]).get("holds_left", 1) <= 0:
+            return self._reject("hold_budget_spent")   # lane L3c (D20): the app would refuse a third hold in an hour
         return self._record({"tool": "propose_hold", "nid": args["nid"],
                              "expect_hz": float(args["expect_hz"]), "hold_s": hold,
                              "reason": args["reason"]}, args["nid"])
@@ -1074,7 +1157,9 @@ def build_supervise_toolset(events: list[dict], state: dict) -> ToolSet:
     funcs.update({"current_state": sup.current_state, "propose_deepen": sup.propose_deepen,
                   "propose_hold": sup.propose_hold, "propose_release": sup.propose_release,
                   "no_action": sup.no_action})
-    return ToolSet(SUPERVISE_SYSTEM_PROMPT, SUPERVISE_TOOL_SPECS, funcs,
+    act = state["ai_mode"] == "act"   # D20: in Suggest the model-side request is the one origin/main sent, byte for byte
+    return ToolSet(act_system_prompt(state) if act else SUPERVISE_SYSTEM_PROMPT,
+                   act_tool_specs() if act else SUPERVISE_TOOL_SPECS, funcs,
                    allow_empty_reply=True, supervisor=sup,
                    max_iterations=SUPERVISE_MAX_ITERATIONS)
 
@@ -2203,6 +2288,19 @@ def ask(events: list[dict], question: str, provider: str, model: str,
                                  timeout)
 
 
+def refuse_unsafe_act_base_url(base_url: str) -> None:
+    """Phase review F6. Act applies the model's answer with no click, so a server off this machine must be
+    reached over https://; plain http:// is for loopback only. Mirrors isActBaseUrlAllowed in
+    src/app/SidecarRunner.cpp (the app refuses first; this is the sidecar's own backstop, so a hand-run or
+    mis-wired call cannot drive Act in clear text). Raises AskError (exit 3, JSON error like any other)."""
+    error = validate_base_url(base_url)   # scheme, userinfo, port, origin
+    parts = urllib.parse.urlsplit(base_url) if error is None else None
+    if error is None and (parts.scheme == "https" or _is_loopback(parts.hostname)):
+        return
+    raise AskError("Từ chối chạy TỰ LÁI tới máy chủ này: máy chủ ngoài máy này phải dùng https:// "
+                   "(http:// chỉ cho localhost / 127.0.0.1 / [::1]).")
+
+
 def supervise(events: list[dict], state: dict, provider: str, model: str,
               base_url: str | None, timeout: float, credentials_only: bool = False,
               deadline_s: float = SUPERVISE_DEADLINE_DEFAULT_S) -> dict:
@@ -2211,6 +2309,8 @@ def supervise(events: list[dict], state: dict, provider: str, model: str,
     The loop runs under a monotonic deadline of `deadline_s`; when it stops early
     (deadline or iteration cap) the actions already recorded are still returned,
     and with none recorded the stop is an error (exit 3)."""
+    if state["ai_mode"] == "act" and provider == "openai_compatible":
+        refuse_unsafe_act_base_url(base_url or "")   # F6, before anything is built or sent
     ts = build_supervise_toolset(events, state)
     ts.deadline_at = _now() + deadline_s
     try:

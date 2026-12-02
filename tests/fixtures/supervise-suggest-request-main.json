@@ -1,0 +1,184 @@
+{
+ "_note": "Produced from origin/main (before lane L3c) tools/copilot/copilot.py: the model-side request in Suggest mode must stay byte-identical.",
+ "current_state": "{\"schema\": 2, \"generation\": 7, \"ai_mode\": \"suggest\", \"engine_mode\": \"auto\", \"sample_rate\": 48000, \"bin_hz\": 23.44, \"trigger\": \"recurring_bin\", \"slots\": [{\"slot\": 0, \"ring_risk\": \"low\", \"ring_risk_score\": 0.2, \"notches\": [{\"nid\": 1, \"lane\": 0, \"index\": 0, \"hz\": 1000, \"q\": 30, \"depth_db\": -6, \"ceiling_db\": -18, \"next_rung_db\": -12, \"origin\": \"detector\", \"placed_by\": \"detector\", \"last_changed_by\": \"detector\", \"seen_s\": 42, \"hold_s\": 0, \"verdict\": \"none\"}, {\"nid\": 2, \"lane\": 0, \"index\": 1, \"hz\": 2000, \"q\": 30, \"depth_db\": -18, \"ceiling_db\": -18, \"next_rung_db\": null, \"origin\": \"detector\", \"placed_by\": \"detector\", \"last_changed_by\": \"detector\", \"seen_s\": 42, \"hold_s\": 0, \"verdict\": \"none\"}, {\"nid\": 3, \"lane\": 1, \"index\": 0, \"hz\": 500, \"q\": 30, \"depth_db\": -9.5, \"ceiling_db\": -24, \"next_rung_db\": -12, \"origin\": \"detector\", \"placed_by\": \"detector\", \"last_changed_by\": \"detector\", \"seen_s\": 42, \"hold_s\": 0, \"verdict\": \"none\"}]}, {\"slot\": 1, \"ring_risk\": \"rising\", \"ring_risk_score\": 0.65, \"notches\": [{\"nid\": 16777217, \"lane\": 0, \"index\": 0, \"hz\": 3000, \"q\": 30, \"depth_db\": -12, \"ceiling_db\": -24, \"next_rung_db\": -18, \"origin\": \"detector\", \"placed_by\": \"detector\", \"last_changed_by\": \"detector\", \"seen_s\": 42, \"hold_s\": 0, \"verdict\": \"none\"}]}]}",
+ "specs": {
+  "current_state": {
+   "description": "The app's state right now: modes, bin width, and per slot the ring risk and every notch (nid, hz, q, depth, ceiling, next_rung_db = the only depth propose_deepen may target or null, origin, who placed / changed it, seen_s = seconds since the supervisor first observed the notch, NOT the notch's true age, hold, verdict).",
+   "parameters": {
+    "properties": {},
+    "required": [],
+    "type": "object"
+   }
+  },
+  "get_findings": {
+   "description": "Precomputed findings (recurrence, ceiling, stacked, burst, false rate, ...), most severe first.",
+   "parameters": {
+    "properties": {},
+    "required": [],
+    "type": "object"
+   }
+  },
+  "list_notches": {
+   "description": "Every notch placed in the session, in order.",
+   "parameters": {
+    "properties": {
+     "slot": {
+      "description": "Only this slot; -1 for all slots.",
+      "type": "integer"
+     }
+    },
+    "required": [],
+    "type": "object"
+   }
+  },
+  "no_action": {
+   "description": "Record that nothing should change.",
+   "parameters": {
+    "additionalProperties": false,
+    "properties": {
+     "reason": {
+      "enum": [
+       "nothing_to_do",
+       "insufficient_data",
+       "outside_scope"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "reason"
+    ],
+    "type": "object"
+   },
+   "raw": true
+  },
+  "notch_context": {
+   "description": "Detector evidence for one notch: score, peakiness and the spectrum bins around it.",
+   "parameters": {
+    "properties": {
+     "number": {
+      "description": "The notch number from list_notches (1-based).",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "number"
+    ],
+    "type": "object"
+   }
+  },
+  "propose_deepen": {
+   "description": "Propose making a detector-origin notch deeper, one rung at a time. target_db must equal that notch's next_rung_db from current_state; when next_rung_db is null the notch cannot be deepened.",
+   "parameters": {
+    "additionalProperties": false,
+    "properties": {
+     "expect_hz": {
+      "description": "the notch frequency in Hz from current_state (must be within one bin_hz of it)",
+      "type": "number"
+     },
+     "nid": {
+      "description": "notch id from current_state",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "reason": {
+      "enum": [
+       "recurring_at_frequency",
+       "still_ringing_at_depth"
+      ],
+      "type": "string"
+     },
+     "target_db": {
+      "description": "target depth in dB (negative)",
+      "type": "number"
+     }
+    },
+    "required": [
+     "nid",
+     "expect_hz",
+     "target_db",
+     "reason"
+    ],
+    "type": "object"
+   },
+   "raw": true
+  },
+  "propose_hold": {
+   "description": "Propose holding a detector-origin notch (no auto-release) for hold_s seconds.",
+   "parameters": {
+    "additionalProperties": false,
+    "properties": {
+     "expect_hz": {
+      "description": "the notch frequency in Hz from current_state (must be within one bin_hz of it)",
+      "type": "number"
+     },
+     "hold_s": {
+      "maximum": 600,
+      "minimum": 30,
+      "type": "integer"
+     },
+     "nid": {
+      "description": "notch id from current_state",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "reason": {
+      "enum": [
+       "recurring_at_frequency",
+       "show_in_progress"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "nid",
+     "expect_hz",
+     "hold_s",
+     "reason"
+    ],
+    "type": "object"
+   },
+   "raw": true
+  },
+  "propose_release": {
+   "description": "Propose releasing a detector-origin notch you have evidence is false or stale. Only while the slot ring_risk is exactly low: rising, critical and na (unknown) are refused.",
+   "parameters": {
+    "additionalProperties": false,
+    "properties": {
+     "expect_hz": {
+      "description": "the notch frequency in Hz from current_state (must be within one bin_hz of it)",
+      "type": "number"
+     },
+     "nid": {
+      "description": "notch id from current_state",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "reason": {
+      "enum": [
+       "judged_false",
+       "stale_no_recurrence"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "nid",
+     "expect_hz",
+     "reason"
+    ],
+    "type": "object"
+   },
+   "raw": true
+  },
+  "session_summary": {
+   "description": "Session header: app version, device, sample rate, buffer, duration, modes, totals.",
+   "parameters": {
+    "properties": {},
+    "required": [],
+    "type": "object"
+   }
+  }
+ },
+ "system": "You supervise a feedback suppressor during a live show. The suppressor (the detector) already places notch filters by itself within 100-500 ms; you are slow (seconds) and you are NOT the safety net. You read the session log and the current state with the read-only tools and you may only propose changes by calling the recording tools: propose_deepen, propose_hold, propose_release, no_action. Nothing else exists: any text you write is discarded unread.\n\nRules:\n- Never try to raise any level, gain, volume or the notch depth ceiling, never remove protection wholesale, never write advice or explanations: only tool calls count.\n- When unsure, or when the data is thin, call no_action. Doing nothing is always safe.\n- Address a notch by its nid and its expect_hz (its frequency in Hz, from current_state). Only notches whose origin is \"detector\" can be proposed on.\n- propose_deepen: only for a frequency that keeps coming back (see the log) or a notch whose slot still shows rising or critical ring risk at its depth. Depth changes go one rung at a time: target_db must equal the notch's next_rung_db from current_state (never deeper, never a value of your own choosing). When next_rung_db is null the notch cannot be deepened: do not propose it.\n- seen_s is the number of seconds since the supervisor first observed the notch. It is NOT the age of the notch: the notch itself may be much older.\n- propose_hold: keep a notch that is still needed from being released for hold_s seconds (30 to 600).\n- propose_release: only for a notch you have evidence is false (a FALSE verdict in the log, or long silence at that frequency with no recurrence). ONLY when the slot's ring_risk is exactly \"low\": \"rising\", \"critical\" and \"na\" (unknown) are all refused.\n- At most a few proposals per turn; call no_action when nothing is needed. Finish after recording."
+}

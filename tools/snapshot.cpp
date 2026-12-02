@@ -58,6 +58,8 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "app/CandidateClassifier.h"
+#include "app/EmbeddedClassifier.h"
 #include "app/MainComponent.h"
 #include "app/SoundcheckController.h"
 #include "dsp/Detector.h"
@@ -940,9 +942,9 @@ int main (int argc, char** argv)
         // 1. two REAL applies through the production door, then one REAL undo.
         app.aiSupervisor().setAiProposalsForTest ({ makeProposal (1, 0, 6, 3150.0,  -9.0, Tool::Deepen, Reason::RecurringAtFrequency, 0),
                                                     makeProposal (2, 0, 7,  780.0, -12.0, Tool::Deepen, Reason::StillRingingAtDepth, 0) });
-        const auto first = app.aiSupervisor().applyShownProposal (1, AiApplySource::HumanClick);
+        const auto first = app.aiSupervisor().applyShownProposal (1);
         settle();
-        const auto second = app.aiSupervisor().applyShownProposal (2, AiApplySource::HumanClick);
+        const auto second = app.aiSupervisor().applyShownProposal (2);
         settle();
         if (! first.applied || ! second.applied)
         {
@@ -1005,6 +1007,103 @@ int main (int argc, char** argv)
             return 1;
         app.setSize (width, height);
         app.resized();
+
+        //----------------------------------------------------------------
+        // LANE L3c: TU LAI. REAL: the confirm step (the panel's own inline control, clicked through its production
+        // handlers), the mode switch to Act, and one AUTONOMOUS apply through the same single door; the ledger
+        // therefore holds a BAN row (a human click above) and an AI row. STAGED: the credentials gate
+        // (setAiUsableForTest: no key is stored here) and the one proposal, which the production validator accepts.
+        {
+            app.setAiUsableForTest (true);   // "key stored + consent", the preconditions of the TU LAI segment
+            // A configured console: the usable flag above, plus a session log the supervisor can name, so the
+            // status line says what it says on a real rig (TU LAI), not "not configured" under a lit TU LAI.
+            const auto actLog = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                    .getChildFile ("handsfree-snapshot-act-log.jsonl");
+            actLog.replaceWithText ("{}\n");
+            app.setAiLogFileForTest (actLog);
+            const auto clickSeg = [] (juce::Button& b) { b.setToggleState (true, juce::dontSendNotification); b.onClick(); };
+            auto& panel = app.getCopilotPanelForTest();
+            clickSeg (panel.getModeSwitchForTest().getSegmentForTest (3));
+            app.resized();
+            if (! panel.isActConfirmPendingForTest())
+            {
+                std::cerr << "snapshot: selecting TU LAI did not open the inline confirm" << std::endl;
+                return 1;
+            }
+            std::cout << "console-ai-act-confirm: the inline confirm step, one fixed sentence, XAC NHAN / HUY. Nothing applied yet."
+                      << std::endl;
+            if (! shoot (app, outDir.getChildFile ("console-ai-act-confirm.png"))
+                || ! shootCopilotZoom (app, outDir.getChildFile ("console-ai-act-confirm-zoom.png")))
+                return 1;
+
+            // Phase review F4: the same confirm step with an assist-authority model loaded. REAL: the production
+            // setNetworkCanAct wiring and the production sentence. STAGED: the model is the repository's assist FIXTURE
+            // (the shipped one is shadow), swapped in through the same seam the tests use.
+            {
+                panel.getActCancelButtonForTest().onClick();
+                const auto fixture = juce::File (HANDSFREE_SOURCE_DIR)
+                                         .getChildFile ("tests/fixtures/classifier-assist-fixture-v1.json").loadFileAsString();
+                app.loadNetworkModelForTest ([&fixture] (juce::String& error)
+                {
+                    auto c = std::make_unique<CandidateClassifier>();
+                    return c->loadFromJson (fixture, error) ? std::move (c) : nullptr;
+                });
+                app.timerCallbackForTest();
+                clickSeg (panel.getModeSwitchForTest().getSegmentForTest (3));
+                app.resized();
+                if (! panel.isActConfirmPendingForTest()
+                    || ! panel.getExplainerTextForTest().contains (gui::CopilotPanel::actNetworkNoteText()))
+                {
+                    std::cerr << "snapshot: the assist-model confirm step does not carry the network sentence" << std::endl;
+                    return 1;
+                }
+                std::cout << "console-ai-act-confirm-network: the confirm step with an ASSIST-authority model loaded: one more fixed "
+                             "sentence says the network may also deepen the start of new notches (not in DA AP DUNG). Nothing applied."
+                          << std::endl;
+                if (! shoot (app, outDir.getChildFile ("console-ai-act-confirm-network.png"))
+                    || ! shootCopilotZoom (app, outDir.getChildFile ("console-ai-act-confirm-network-zoom.png")))
+                    return 1;
+                panel.getActCancelButtonForTest().onClick();
+                app.loadNetworkModelForTest ([] (juce::String& error) { return makeEmbeddedCandidateClassifier (error); });
+                app.timerCallbackForTest();
+                clickSeg (panel.getModeSwitchForTest().getSegmentForTest (3));
+                app.resized();
+                if (! panel.isActConfirmPendingForTest())
+                {
+                    std::cerr << "snapshot: re-opening the confirm step failed" << std::endl;
+                    return 1;
+                }
+            }
+
+            panel.getActConfirmButtonForTest().onClick();
+            if (app.aiMode() != AiMode::Act)
+            {
+                std::cerr << "snapshot: confirming did not switch to TU LAI" << std::endl;
+                return 1;
+            }
+            settle();
+
+            auto autoP = makeProposal (5, 1, 8, 5200.0, -12.0, Tool::Deepen, Reason::RecurringAtFrequency, 0);
+            autoP.generation = 2;
+            app.aiSupervisor().setAiProposalsForTest ({ autoP });
+            app.aiSupervisor().captureStateForTest();
+            const auto out = app.aiSupervisor().applyAutonomousForTest (5);
+            settle();
+            if (! out.applied)
+            {
+                std::cerr << "snapshot: the staged AUTONOMOUS apply was refused ("
+                          << (out.refusal ? aiRefusalName (*out.refusal) : "-") << ")" << std::endl;
+                return 1;
+            }
+            juce::Thread::sleep (520);   // the supervisor's own tick runs at most every 500 ms
+            app.tickAiForTest();         // so the status line reflects a configured, idle TU LAI
+            app.resized();
+            std::cout << "console-ai-act: mode TU LAI active; ledger = a BAN row (human click) and an AI row (autonomous apply, "
+                         "REAL, through the single door); the D>A mark on the deepened detector notch." << std::endl;
+            if (! shoot (app, outDir.getChildFile ("console-ai-act.png"))
+                || ! shootCopilotZoom (app, outDir.getChildFile ("console-ai-act-zoom.png")))
+                return 1;
+        }
     }
 
     return 0;

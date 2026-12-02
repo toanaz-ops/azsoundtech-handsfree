@@ -8,7 +8,7 @@ namespace
     juce::String utf8 (const char* s) { return juce::String::fromUTF8 (s); }
 }
 
-DumbStatus dumbStatusFor (const DumbInputs& in)
+static DumbStatus dumbStatusCore (const DumbInputs& in)
 {
     DumbStatus s;
     s.offOn       = in.bypassed;
@@ -129,6 +129,14 @@ DumbStatus dumbStatusFor (const DumbInputs& in)
         s.headline = utf8 ("An to\xc3\xa0n");
         s.subline  = utf8 ("H\xe1\xbb\x87 th\xe1\xbb\x91ng \xc4\x91\x61ng ch\xe1\xbb\x91ng h\xc3\xba.");
     }
+    return s;
+}
+
+DumbStatus dumbStatusFor (const DumbInputs& in)
+{
+    auto s = dumbStatusCore (in);
+    if (in.aiActing)
+        s.aiLabel = utf8 ("AI T\xe1\xbb\xb0 L\xc3\x81I");
     return s;
 }
 

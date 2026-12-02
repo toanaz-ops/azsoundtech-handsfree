@@ -119,8 +119,22 @@ AiApplyLedger::ApplyOutcome AiApplyLedger::apply (const AiProposal& proposal, st
     e.priorDeepestDb = r.priorDeepestDb;
     e.priorReleasedSteps = r.priorReleasedSteps;
     e.revision = r.revision;
+    // F5: the place stamps carry the notch's LIVE frequency (the controller read it under its lock), never the
+    // model's expect_hz: that one may be a bin off, and a stamp a bin off is a place the operator never meant.
+    const float placeHz = std::isfinite (r.hz) && r.hz > 0.0 ? (float) r.hz : proposal.expectHz;
+    e.placeHz = placeHz;
     entries_.push_back (e);
     trim();
+
+    if (source == AiApplySource::Autonomous)
+    {
+        pruneAutonomy (e.appliedMs);
+        autoApplied_.push_back ({ e.appliedMs, slot, localNid, proposal.tool, generation });
+        if (proposal.tool == Tool::Deepen)
+            autoDeepens_.push_back ({ slot, e.lane, placeHz, e.appliedMs });
+        if (proposal.tool == Tool::Hold)
+            autoHolds_.push_back ({ slot, e.lane, placeHz, e.appliedMs });
+    }
 
     if (proposal.tool == Tool::Release)
     {
@@ -168,6 +182,15 @@ AiApplyLedger::UndoOutcome AiApplyLedger::finishUndo (AiLedgerEntry& e, Status s
     {
         e.state = AiEntryState::Undone;
         out.undone = true;
+        if (e.source == AiApplySource::Autonomous)
+        {
+            // The operator said no to something the AI did by itself: the notch is off-limits to it for a
+            // while, and the undo counts toward the circuit breaker (the supervisor reads it).
+            const auto t = now();
+            pruneAutonomy (t);
+            offLimits_.push_back ({ e.slot, e.lane, e.placeHz, t + kAiUndoOffLimitsMs });
+            autoUndoMs_.push_back (t);
+        }
     }
     else if (isRelease && status == Status::NotFound)
         e.state = AiEntryState::NotUndoable;   // a completed release is not undoable
@@ -390,4 +413,111 @@ void AiApplyLedger::trim()
                                 [] (const AiLedgerEntry& e) { return e.state != AiEntryState::Applied; });
         entries_.erase (it != entries_.end() ? it : entries_.begin());
     }
+}
+
+// ---------------------------------------------------------------------------
+// Lane L3c: the autonomous apply's own records.
+
+void AiApplyLedger::pruneAutonomy (std::int64_t nowMs)
+{
+    while (! autoApplied_.empty() && nowMs - autoApplied_.front().ms >= kAiAutonomousWindowMs)
+        autoApplied_.pop_front();
+    while (! autoUndoMs_.empty() && nowMs - autoUndoMs_.front() >= kAiUndoBreakerWindowMs)
+        autoUndoMs_.pop_front();
+    while (! autoDeepens_.empty() && nowMs - autoDeepens_.front().ms >= kAiDeepenGapPerNotchMs)
+        autoDeepens_.pop_front();
+    while (! autoHolds_.empty() && nowMs - autoHolds_.front().ms >= kAiHoldWindowMs)
+        autoHolds_.pop_front();
+    offLimits_.erase (std::remove_if (offLimits_.begin(), offLimits_.end(),
+                                      [nowMs] (const NotchStamp& s) { return nowMs >= s.ms; }),
+                      offLimits_.end());
+}
+
+// Same place = same slot, bin index within one of each other, THE LANE IGNORED (phase review F2). Keyed by place,
+// not by nid: a notch that was released and re-placed at the same bin is the same notch to the operator who said
+// no to it, and on a linked stereo slot the left and the right notch of a pair are one notch to the operator
+// (the controller places one per lane). Strictly tighter than the lane-keyed form it replaces. The lane stays in
+// the stamp (it is logged), but never in the comparison.
+bool AiApplyLedger::sameNotch (const NotchStamp& s, int slot, int /*lane*/, float hz) const
+{
+    if (s.slot != slot)
+        return false;
+    const double bin = binHz_ > 0.0 ? binHz_ : 23.4375;
+    return std::llabs (std::llround ((double) s.hz / bin) - std::llround ((double) hz / bin)) <= 1;
+}
+
+int AiApplyLedger::autonomousAppliedInWindow() const
+{
+    const auto t = now();
+    int n = 0;
+    for (const auto& r : autoApplied_)
+        if (t - r.ms < kAiAutonomousWindowMs)
+            ++n;
+    return n;
+}
+
+int AiApplyLedger::autonomousUndosSince (std::int64_t windowMs) const
+{
+    const auto t = now();
+    int n = 0;
+    for (const auto ms : autoUndoMs_)
+        if (t - ms < windowMs)
+            ++n;
+    return n;
+}
+
+std::int64_t AiApplyLedger::deepenLockedMs (int slot, int lane, float hz) const
+{
+    std::int64_t best = 0;
+    for (const auto& s : autoDeepens_)
+        if (sameNotch (s, slot, lane, hz))
+            best = std::max (best, kAiDeepenGapPerNotchMs - (now() - s.ms));
+    return best;
+}
+
+std::int64_t AiApplyLedger::offLimitsMs (int slot, int lane, float hz) const
+{
+    std::int64_t best = 0;
+    for (const auto& s : offLimits_)
+        if (sameNotch (s, slot, lane, hz))
+            best = std::max (best, s.ms - now());
+    return best;
+}
+
+int AiApplyLedger::holdsInWindow (int slot, int lane, float hz) const
+{
+    int n = 0;
+    for (const auto& s : autoHolds_)
+        if (now() - s.ms < kAiHoldWindowMs && sameNotch (s, slot, lane, hz))
+            ++n;
+    return n;
+}
+
+void AiApplyLedger::fillAutonomy (AiPolicyState& policy, std::uint32_t globalNid, std::uint32_t generation,
+                                  int lane, float hz) const
+{
+    const int slot = AiSupervisor::slotOfGlobalNid (globalNid);
+    const auto local = AiSupervisor::localNidOf (globalNid);
+    policy.autoDeepensThisTurn = policy.autoHoldsThisTurn = policy.autoActionsOnNotchThisTurn = 0;
+    policy.autoAppliedInWindow = 0;
+    policy.lastAutoDeepenOnNotchMs.reset();
+    policy.offLimitsUntilMs.reset();
+
+    for (const auto& r : autoApplied_)
+    {
+        if (policy.nowMs - r.ms < kAiAutonomousWindowMs)
+            ++policy.autoAppliedInWindow;
+        if (r.generation != generation)
+            continue;
+        if (r.tool == Tool::Deepen) ++policy.autoDeepensThisTurn;
+        if (r.tool == Tool::Hold)   ++policy.autoHoldsThisTurn;
+        if (r.slot == slot && r.localNid == local) ++policy.autoActionsOnNotchThisTurn;
+    }
+    policy.autoHoldsOnNotchInWindow = holdsInWindow (slot, lane, hz);
+    for (const auto& s : autoDeepens_)
+        if (sameNotch (s, slot, lane, hz) && (! policy.lastAutoDeepenOnNotchMs || s.ms > *policy.lastAutoDeepenOnNotchMs))
+            policy.lastAutoDeepenOnNotchMs = s.ms;
+    for (const auto& s : offLimits_)
+        if (sameNotch (s, slot, lane, hz) && (! policy.offLimitsUntilMs || s.ms > *policy.offLimitsUntilMs))
+            policy.offLimitsUntilMs = s.ms;
 }

@@ -281,6 +281,7 @@ public:
     {
         AiApplyStatus status = AiApplyStatus::NotFound;
         int    lane = -1, index = -1;
+        double hz = 0.0;                      // the notch's LIVE frequency (phase review F5: place stamps use it, never the model's expect_hz)
         double fromDb = 0.0, toDb = 0.0;      // depth before / after (a release: the depth at the click)
         double priorDeepestDb = 0.0;          // deepestDb before the call (for the undo)
         int    priorReleasedSteps = 0;
@@ -417,6 +418,13 @@ public:
         // nn_assist: "memory", author Network. Mutually exclusive with
         // nnAssistDepth. ATTRIBUTION ONLY: the depth is what it would have been.
         bool  nnAssistMemory = false;
+        // Phase review F3 (lane L3c): the depth of this line was EARNED by an AI apply
+        // (retuneNotch, either source) and is being handed back by the room memory
+        // (Set, logged `ai_assist: "memory"`) or by a reclamp (Retune, `ai_assist:
+        // "reclamp"`). ATTRIBUTION ONLY: the depth is what it would have been. Independent
+        // of the nn_assist pair (both may be set); logstats keeps such a line out of
+        // detector_deepest_db so the AI's own action never feeds the copilot's ceiling rule.
+        bool  aiAssist = false;
         std::shared_ptr<const SpectralContext> ctx;   // null unless hasScore
     };
     using EventSink = std::function<void (const NotchEvent&)>;
@@ -618,10 +626,10 @@ public:
     double liveMsForTest() const;
     // TEST SEAMS (review 2026-11-09 LOW-4): write one room-memory entry, count
     // the live entries of a lane.
-    void rememberReleaseForTest (int lane, double hz, double deepestDb, bool networkBoosted = false)
+    void rememberReleaseForTest (int lane, double hz, double deepestDb, bool networkBoosted = false, bool aiDeepened = false)
     {
         const std::lock_guard<std::mutex> lock (modelMutex_);
-        rememberReleaseLocked (lane, hz, deepestDb, false, networkBoosted);
+        rememberReleaseLocked (lane, hz, deepestDb, false, networkBoosted, aiDeepened);
     }
     [[nodiscard]] int memoryEntryCountForTest (int lane) const
     {
@@ -781,6 +789,11 @@ private:
         // revision it recorded is still current (depth equality alone passes
         // after a deepen -> release -> deepen round trip).
         std::uint32_t revision          = 0;
+        // Phase review F3 (attribution only, nothing reads it for a decision): an AI apply
+        // (retuneNotch, either source) lowered deepestDb of this notch. Carried into the room
+        // memory and stamped on the Set / reclamp that hands the depth back. Sticky: an undo
+        // does not clear it (a later reader may only err toward 'not detector evidence').
+        bool          aiDeepened        = false;
     };
 
     static constexpr int slotOf (int channel, int index) { return channel * kSlots + index; }
@@ -840,6 +853,8 @@ private:
         // do not count the network's depth as detector evidence. Follows the value
         // that wins the "deeper of the two" merge; a tie takes the newer notch's.
         bool   networkBoosted = false;
+        // Phase review F3: same shape for an AI apply (retuneNotch). Follows the winning depth.
+        bool   aiDeepened = false;
     };
 
     // modelMutex_ HELD. Records what `frequencyHz` needed. `bothLanes` writes
@@ -848,7 +863,7 @@ private:
     // duplicated -- both lanes of a linked pair clear in the same tick and
     // would otherwise each write twice.
     void   rememberReleaseLocked (int lane, double frequencyHz, double deepestDb, bool bothLanes,
-                                  bool networkBoosted = false);
+                                  bool networkBoosted = false, bool aiDeepened = false);
     // modelMutex_ HELD. The remembered depth for (lane, bin), CONSUMING the
     // entry -- one use only, and the slot is emptied so the ring can reuse it.
     // NaN when nothing matched. Bin equality is exact (Q10): one bin away is a
@@ -857,7 +872,7 @@ private:
     // `networkBoosted` (optional out): the attribution flag of the entry that decided
     // the returned depth (a tie of depths is network-boosted only if both are).
     double takeRememberedDepthLocked (int lane, double frequencyHz, double binWidthHz, bool bothLanes,
-                                      bool* networkBoosted = nullptr);
+                                      bool* networkBoosted = nullptr, bool* aiDeepened = nullptr);
     void   clearRoomMemoryLocked();
     // The ceiling this notch obeys: its own, or the LIVE slider for a Detector
     // notch (whose ceilingDb is NaN). Read fresh every tick, so lowering the

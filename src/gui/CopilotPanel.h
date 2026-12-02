@@ -26,6 +26,7 @@
 #include "gui/SegmentedControl.h"
 
 #include <functional>
+#include <optional>
 #include <vector>
 
 namespace gui
@@ -88,8 +89,28 @@ public:
     // Lane L3b: APPLY / UNDO buttons act on IDS (never on row indices) and call the
     // callbacks below; a row that vanished between paint and click is a no-op.
 
-    /** Which segment is lit. Act is not selectable in this phase, so it shows as Suggest. */
+    /** Which segment is lit (Act included, lane L3c). Whatever it says also ends a pending TU LAI confirmation. */
     void setAiMode (AiMode mode);
+
+    /** Lane L3c. `available` = an API key is stored AND data-sharing consent is on (the supervise call's own
+        preconditions); `lockedBy` = a circuit breaker took Act away for the rest of the session (it wins). The TU LAI
+        segment is enabled only when available and not locked; otherwise a fixed reason label stays beside the switch. */
+    void setActAvailability (bool available, std::optional<AiDemotion> lockedBy)
+    {
+        setActState (available ? ActBlock::None : ActBlock::NeedsKeyAndConsent, lockedBy, lockedBy.has_value());
+    }
+    /** D20: why TU LAI cannot be chosen right now (greyed, one fixed reason per case). */
+    enum class ActBlock { None, NeedsKeyAndConsent, NeedsServerAndConsent, NeedsHttps, NeedsAuto };
+    /** `block`: what is missing; `notice`: the last demotion (its sentence says whether it can be switched back
+        on); `locked`: a judgement breaker took it for the session. Selectable only when block is None and not locked. */
+    void setActState (ActBlock block, std::optional<AiDemotion> notice, bool locked);
+    /** F4: an assist-authority network is loaded, so TU LAI also lets it deepen the start of new notches. Adds ONE fixed
+        sentence to the TU LAI explainer and to the confirm step. With the shipped (shadow) model this is never true. */
+    void setNetworkCanAct (bool canAct);
+    /** F8: the setup the operator was about to confirm changed (provider / model / address / key): withdraw the question. */
+    void cancelActConfirm();
+    static juce::String actBlockText (ActBlock block);
+    [[nodiscard]] bool isActUsable() const { return actUsable(); }
     [[nodiscard]] AiMode aiMode() const noexcept { return aiMode_; }
 
     /** The chip text under the mode switch; empty hides the chip. */
@@ -121,10 +142,17 @@ public:
 
     // Fixed texts and sentences: ONE definition the panel paints and the tests assert.
     static juce::String modeLabel (AiMode mode);
-    static juce::String explainerFor (AiMode mode);
+    static juce::String explainerFor (AiMode mode, bool networkCanAct = false);
     static juce::String reasonText (AiProposal::Reason reason);    // empty for the no_action reasons
     static juce::String proposalSentence (const ShownProposal& proposal);
-    static juce::String actNoteText();        // "TU LAI: ban sau", beside the switch
+    static juce::String actNoteText();        // why TU LAI is greyed when there is no key / consent
+    static juce::String demotionText (AiDemotion cause);   // one sentence per circuit breaker (exhaustive switch)
+    static juce::String actConfirmText (bool networkCanAct = false);   // the ONE sentence the inline confirmation shows (+ one when the network may act too)
+    static juce::String actNetworkNoteText();   // F4: the neural network may also deepen the start of new notches; not in the ledger
+    static juce::String actConfirmStatusText();
+    static juce::String actConfirmLabel();
+    static juce::String actCancelLabel();
+    static juce::String entryActorTag (const AiLedgerEntry& entry);   // "AI" (autonomous) / "BAN" (a click)
     // Lane L3b: ONE definition of every fixed sentence; the tests loop over the enumerators.
     static juce::String refusalText (AiRefusal refusal);                        // why APPLY is refused
     static juce::String controllerStatusText (NotchController::AiApplyStatus status);   // the controller's own "no" (empty for Ok)
@@ -194,6 +222,11 @@ public:
     [[nodiscard]] juce::Rectangle<int> getExplainerBoundsForTest() const { return explainerBounds_; }
     [[nodiscard]] juce::Rectangle<int> getChipBoundsForTest() const { return chipBounds_; }
     [[nodiscard]] juce::Rectangle<int> getActNoteBoundsForTest() const { return actNoteBounds_; }
+    // Lane L3c.
+    [[nodiscard]] juce::String getActNoteTextForTest() const { return currentActNote(); }
+    [[nodiscard]] bool isActConfirmPendingForTest() const noexcept { return confirmPending_; }
+    [[nodiscard]] juce::TextButton& getActConfirmButtonForTest() { return actConfirmButton_; }
+    [[nodiscard]] juce::TextButton& getActCancelButtonForTest() { return actCancelButton_; }
 
     // Lane L3b test accessors.
     [[nodiscard]] juce::String getProposalRefusalSentenceForTest (int row) const;   // empty when APPLY is enabled
@@ -226,6 +259,13 @@ private:
     void reflectAiMode();
     void layoutChip();
     void chooseTab();
+    // Lane L3c.
+    [[nodiscard]] bool actUsable() const;
+    [[nodiscard]] juce::String currentActNote() const;
+    void beginActConfirm();
+    void endActConfirm();
+    void confirmAct();
+    void refreshAfterConfirmChange();
     void refreshLayoutAfterListChange();
     void submitQuestion();
     void setBlock (const juce::String& text, const juce::String& footer, juce::Colour colour);
@@ -249,6 +289,13 @@ private:
     SegmentedControl modeSwitch_;   // built in the constructor with the four Vietnamese legends
     AiMode aiMode_ = AiMode::Shadow;
     juce::String explainerText_, chipText_;
+    // Lane L3c.
+    ActBlock actBlock_ = ActBlock::NeedsKeyAndConsent;
+    std::optional<AiDemotion> actNotice_;
+    bool actLocked_ = false;
+    bool confirmPending_ = false;
+    bool networkCanAct_ = false;   // F4
+    juce::TextButton actConfirmButton_, actCancelButton_;
     juce::Rectangle<int> explainerBounds_, chipBounds_, actNoteBounds_;
     juce::Rectangle<int> proposalsArea_;   // heading + list; empty when there are no proposals
     juce::Rectangle<int> proposalsHeadingBounds_;

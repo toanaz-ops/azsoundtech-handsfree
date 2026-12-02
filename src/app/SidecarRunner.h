@@ -79,6 +79,11 @@ bool isValidCopilotModel (const juce::String& model);
     character, and no userinfo (user:pass@host) in the authority. */
 bool isValidCopilotBaseUrl (const juce::String& url);
 
+/** D20, for TU LAI only (Suggest / ask are unchanged): isValidCopilotBaseUrl AND either https:// or a plain
+    http:// whose host is loopback (localhost, 127.0.0.0/8 as four decimal octets, [::1]). A trailing dot and a
+    port are accepted; userinfo, shorthand and look-alike names (localhost.evil.com) are not. */
+[[nodiscard]] bool isActBaseUrlAllowed (const juce::String& url);
+
 /** The sidecar argv (executable first). Findings mode: `<exe> <log> --json
     --low-priority`. Ask mode: `<exe> <log> --ask=<q> --json --low-priority
     --credentials-only --provider=<p> [--model=<m>] [--base-url=<u>] --timeout=100`

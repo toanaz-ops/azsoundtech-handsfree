@@ -138,6 +138,28 @@ try {
     if ($doc.supervise -ne $true -or $doc.generation -ne 7) { Fail 'supervise gate: wrong supervise / generation fields' }
     if (@($doc.actions).Count -lt 1) { Fail 'supervise gate: empty actions list' }
     Write-Host "supervise gate OK: frozen exe supervised the schema-2 fixture ($(@($doc.actions).Count) action: $($doc.actions[0].tool))"
+
+    # (a2b) lane L3c + phase review F10: the Act-mode state file (limits + per-notch locks). An exe built before L3c
+    # refuses it with exit 2; the Act https/loopback gate (F6) refuses a plain-http host off this machine with exit 3.
+    # EXACT exits, never "anything but 2": a crash (Traceback, exit 1) must fail the build too.
+    $actFixture = Join-Path $root 'tests\fixtures\ai-state-schema2-act.json'
+    $r = Get-StdoutBytes $exe @($fixture, '--supervise', '--state', $actFixture, '--json',
+                                '--provider', 'openai_compatible', '--base-url', "http://127.0.0.1:$port",
+                                '--model', 'smoke', '--timeout', '30', '--deadline-s', '60') `
+                         @{ HANDSFREE_COPILOT_CREDENTIALS_DIR = $supCred }
+    if ($r.Exit -ne 0) { Fail "act state gate: expected exit 0 for the Act-mode state file on a loopback host, got $($r.Exit) (stale exe?): $($r.Err) $($utf8.GetString($r.Bytes))" }
+    try { $doc = $utf8.GetString($r.Bytes) | ConvertFrom-Json } catch { Fail "act state gate: stdout is not JSON: $($_.Exception.Message)" }
+    if ($doc.supervise -ne $true) { Fail 'act state gate: stdout is not a supervise result' }
+    Write-Host 'act state gate OK: the frozen exe accepted the Act-mode state file (exit 0)'
+
+    $r = Get-StdoutBytes $exe @($fixture, '--supervise', '--state', $actFixture, '--json',
+                                '--provider', 'openai_compatible', '--base-url', 'http://192.0.2.1:9',
+                                '--model', 'smoke', '--timeout', '5', '--deadline-s', '20') `
+                         @{ HANDSFREE_COPILOT_CREDENTIALS_DIR = $supCred }
+    if ($r.Exit -ne 3) { Fail "act https gate: expected exit 3 (plain http off this machine refused in Act), got $($r.Exit): $($r.Err) $($utf8.GetString($r.Bytes))" }
+    try { $doc = $utf8.GetString($r.Bytes) | ConvertFrom-Json } catch { Fail "act https gate: stdout is not JSON: $($_.Exception.Message)" }
+    if ([string]::IsNullOrWhiteSpace($doc.error) -or $doc.error -notlike '*https://*') { Fail "act https gate: not the https refusal: $($doc.error)" }
+    Write-Host 'act https gate OK: Act over plain http to a non-loopback host is refused with exit 3 and a JSON error'
 }
 finally {
     if (-not $srv.HasExited) { $srv.Kill() }

@@ -1,5 +1,28 @@
 # Ghi chú cho team test — AZ Soundtech Hands-free v1.8.0
 
+## Đang chờ bản sau — lane L3c (AI `TỰ LÁI`: AI tự áp dụng, không cần bấm): CHƯA đóng gói
+
+> ### BẮT BUỘC đọc trước khi thử `TỰ LÁI`
+> - **Thử ở âm lượng THẤP trước**, có người ngồi tay trên fader, ở **AUTO**. Đây là lần đầu AI tự đổi notch khi không ai bấm.
+> - **Chưa có lượt gọi nhà cung cấp AI thật nào được kiểm** (từ L3a tới nay chỉ có thử bằng máy chủ giả). Chúng tôi không biết AI thật sẽ
+>   đề xuất gì. **Âm thanh được chặn bởi bộ kiểm viết bằng C++ trong app, không phải bởi AI**: nó chỉ có thể đào sâu một bậc (tối đa 6 dB) ở notch
+>   detector đã đặt, giữ, hoặc nhả; không thể đặt notch, xoá thẳng, đổi Q, tăng mức, hay chạm notch khác.
+> - **Hãy bấm `GOOD` hoặc `FALSE` trên mọi notch** (GOOD = đúng là hú, FALSE = đặt oan) **và gửi lại log `session-*.jsonl`**
+>   (`%APPDATA%\AZSoundtech\HandsFree\logs\`). Đây là việc quan trọng nhất bạn làm được.
+
+**Âm thanh đổi ở bản này CHỈ ở `TỰ LÁI`.** Ở `TẮT` / `BÓNG` / `GỢI Ý` bản này nghe y như 1.8.0.
+
+**Thử thế nào** (Geek mode; cần khoá API đã lưu + đồng ý ở `CÀI AI`; để ở **AUTO**):
+1. **Bấm `AUTO` trước** (app khởi động ở BYPASS nên `TỰ LÁI` đang mờ kèm dòng "Chỉ bật TỰ LÁI khi đang ở AUTO."). Rồi bấm `TỰ LÁI`, đọc câu hỏi và bấm `XÁC NHẬN` (hoặc `HỦY`; câu hỏi nằm đó tới khi bạn trả lời). Nút mờ cũng khi thiếu khoá / đồng ý, hoặc máy chủ `http://` không phải máy này (cần `https://`); mỗi lần một dòng nói đúng thiếu gì.
+2. Khi AI đề xuất và bộ kiểm chấp nhận, notch đổi **ngay, không cần bấm**: dòng mới ở mục `ĐÃ ÁP DỤNG` mang nhãn `AI` (cú bấm của bạn mang nhãn `BẠN`),
+   cột `BY` thành `D>A`. Đề xuất không qua bộ kiểm hiện như gợi ý thường kèm lý do.
+3. **Hoàn tác:** nút `HOÀN TÁC` ở dòng `AI` (hoặc `HOÀN TÁC HẾT AI`). Notch đó bị **cấm AI 10 phút** (cùng tần số ở kênh L và R tính là một notch, nên kênh kia cũng bị cấm). **Ba lần hoàn tác mục `AI` trong 10 phút thì `TỰ LÁI` bị KHOÁ tới khi mở app lại — tính ở mọi chế độ**, kể cả khi bạn đã bấm BYPASS hoặc `GỢI Ý` rồi mới `HOÀN TÁC HẾT AI`.
+4. Giới hạn: mỗi lượt tối đa 2 đào / 2 giữ / 2 nhả, một hành động mỗi notch; tối đa 6 hành động tự động mỗi 10 phút; một notch chỉ được đào lại sau 5 phút; mỗi notch chỉ được giữ 2 lần mỗi 60 phút. Các giới hạn gắn với chỗ của notch (cùng tần số, bin ±1, không phân biệt kênh L/R), nên xoá notch rồi để detector đặt lại đúng chỗ đó, hay đổi sang notch kênh kia, không làm mới chúng.
+5. Công tắc tự về `GỢI Ý` kèm một câu cố định. **Khoá tới khi mở app lại:** AI lỗi 3 lượt liên tiếp; bạn hoàn tác mục `AI` 3 lần trong 10 phút (ở bất kỳ chế độ nào). **Chỉ tắt, bạn bấm bật lại được (qua xác nhận) khi điều kiện đủ lại, và không có gì tự bật lại:** máy rời AUTO hoặc lane M đo; mất khoá / tắt đồng ý / đổi nhà cung cấp, model hay địa chỉ máy chủ; khởi động lại thiết bị, nạp preset, CLEAR ALL.
+
+**Hãy báo cho chúng tôi:** (a) AI nào tự đổi notch mà bạn thấy **sai / nguy hiểm** (kèm giờ để tra log); (b) có tiếng "cạch" khi tự áp dụng không; (c) công tắc
+có tự tụt về `GỢI Ý` ngoài ý muốn không, và câu hiện ra nói gì; (d) hộp xác nhận có rõ không; (e) bạn muốn giới hạn chặt hơn hay lỏng hơn.
+
 ## Bản 1.8.0 — lane L3b (bạn bấm `ÁP DỤNG` đề xuất của AI, và `HOÀN TÁC`): đã đóng gói
 
 > ### Việc bạn làm được ngay, bản nào cũng vậy

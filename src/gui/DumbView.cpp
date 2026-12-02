@@ -86,6 +86,7 @@ void DumbView::setInputs (const DumbInputs& inputs, const juce::String& message)
                    && next.middleOn == status_.middleOn && next.offOn == status_.offOn
                    && next.offEnabled == status_.offEnabled
                    && next.lampOpensWizard == status_.lampOpensWizard
+                   && next.aiLabel == status_.aiLabel
                    && message == message_;
 
     status_    = next;
@@ -151,6 +152,15 @@ void DumbView::paint (juce::Graphics& g)
     g.fillEllipse (dotArea.expanded (10.0f));
     g.setColour (colour.withMultipliedAlpha (alpha));
     g.fillEllipse (dotArea);
+
+    // Lane L3c (D9): the one read-only label, top left, in the secondary colour. No switch lives here.
+    if (status_.aiLabel.isNotEmpty())
+    {
+        g.setColour (dim);
+        g.setFont (legendFont (kSublineSize, true, 0.06f));
+        g.drawText (status_.aiLabel, getLocalBounds().reduced (3 * gap).removeFromTop (touchTarget).withTrimmedRight (kGeekWidth + gap),
+                    juce::Justification::centredLeft, false);
+    }
 
     auto textArea = area.reduced (gap, 0);
     // Sentence case, as written -- never toUpperCase(): JUCE maps case through

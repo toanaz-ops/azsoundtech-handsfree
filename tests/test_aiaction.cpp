@@ -707,3 +707,37 @@ TEST (NotchEventToVar, NnAssistOnlyWhenTheNetworkDeepenedTheStart)
         EXPECT_FALSE (MainComponent::notchEventToVarForTest (other).hasProperty ("nn_assist"));
     }
 }
+
+// Phase review F3: `ai_assist` is written exactly when the depth of the line was earned by an AI apply:
+// "memory" on a Set (the room memory handed it back), "reclamp" on a Retune; absent otherwise. It is independent of
+// nn_assist and never changes the author.
+TEST (NotchEventToVar, AiAssistIsWrittenOnlyWhenAnAiEarnedTheDepth)
+{
+    using Ev = NotchController::NotchEvent;
+    Ev set;
+    set.kind = Ev::Kind::Set;
+    set.hasScore = true;
+    set.nid = 5;
+    EXPECT_FALSE (MainComponent::notchEventToVarForTest (set).hasProperty ("ai_assist")) << "absent, not null or false";
+    set.aiAssist = true;
+    auto v = MainComponent::notchEventToVarForTest (set);
+    EXPECT_EQ (v["ai_assist"].toString(), "memory");
+    EXPECT_EQ (v["author"].toString(), "detector") << "who placed it does not change";
+    EXPECT_FALSE (v.hasProperty ("nn_assist"));
+    EXPECT_EQ (juce::JSON::parse (juce::JSON::toString (v, true))["ai_assist"].toString(), "memory") << "survives the log's text round trip";
+    set.nnAssistDepth = true;   // independent: both attributions may be true
+    EXPECT_EQ (MainComponent::notchEventToVarForTest (set)["nn_assist"].toString(), "depth");
+    EXPECT_EQ (MainComponent::notchEventToVarForTest (set)["ai_assist"].toString(), "memory");
+
+    Ev retune;
+    retune.kind = Ev::Kind::Retune;
+    retune.retuneReason = NotchController::RetuneReason::Reclamp;
+    EXPECT_FALSE (MainComponent::notchEventToVarForTest (retune).hasProperty ("ai_assist"));
+    retune.aiAssist = true;
+    EXPECT_EQ (MainComponent::notchEventToVarForTest (retune)["ai_assist"].toString(), "reclamp");
+
+    Ev clear;
+    clear.kind = Ev::Kind::Clear;
+    clear.aiAssist = true;
+    EXPECT_FALSE (MainComponent::notchEventToVarForTest (clear).hasProperty ("ai_assist")) << "a clear carries no depth attribution";
+}
