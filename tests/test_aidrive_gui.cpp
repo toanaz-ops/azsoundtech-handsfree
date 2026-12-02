@@ -1073,7 +1073,7 @@ TEST (AiApplyText, EveryRefusalEnumeratorHasAFixedVietnameseSentence)
         EXPECT_FALSE (text.containsChar ((juce::juce_wchar) 0xfffd));
         EXPECT_TRUE (seen.insert (text).second) << "two refusals share a sentence: " << aiRefusalName (r);
     }
-    EXPECT_EQ (refusals, 26) << "AiRefusal grew: give the new value a sentence";
+    EXPECT_EQ (refusals, 27) << "AiRefusal grew: give the new value a sentence";
 }
 
 TEST (AiApplyText, EveryControllerStatusAndEntryStateHasAFixedSentence)
@@ -1759,4 +1759,169 @@ TEST (AiApplyLayout, TheWholeConsoleKeepsTheNotchTableAndNeverOverlapsTheCopilot
         juce::Graphics g (image);
         app.paintEntireComponent (g, true);
     }
+}
+
+//==============================================================================
+// Lane L3c, D20 item 1: the confirm step lives on the REAL console, through the 200 ms status timer.
+//==============================================================================
+
+namespace
+{
+void clickSegmentLlmAct (juce::Button& b)
+{
+    b.setToggleState (true, juce::dontSendNotification);
+    if (b.onClick != nullptr)
+        b.onClick();
+}
+} // namespace
+
+TEST (LlmActConsole, TheConfirmSurvivesTheTimerThenAnAutonomousTurnAppliesAndTheOperatorUndoesIt)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    MainComponent app;
+    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                         .getChildFile ("llmact-console-" + juce::String (juce::Random::getSystemRandom().nextInt64()));
+    ASSERT_TRUE (dir.createDirectory());
+    const auto logFile = dir.getChildFile ("session.jsonl");
+    ASSERT_TRUE (logFile.replaceWithText ("{}\n"));
+
+    auto owned = std::make_unique<ScriptedLauncher>();
+    auto* launcher = owned.get();
+    app.setAiLauncherForTest (std::move (owned));
+    app.setAiUsableForTest (true);
+    app.setAiLogFileForTest (logFile);
+    app.setAiMode (AiMode::Suggest);
+    app.aiSupervisor().skipStartupGapForTest();
+    app.requestMode (AudioEngine::Mode::Auto);
+
+    auto* controller = app.getNotchControllerForTest (0);
+    ASSERT_NE (controller, nullptr);
+    ASSERT_TRUE (controller->setNotch (0, 0, 1000.0, 30.0, -6.0, NotchController::Origin::Detector));
+    controller->setRingRiskOverrideForTest (std::make_pair (true, 0.0f));
+    publishSnapshot (app, *controller);
+
+    auto& panel = app.getCopilotPanelForTest();
+    clickSegmentLlmAct (panel.getModeSwitchForTest().getSegmentForTest (3));
+    ASSERT_TRUE (panel.isActConfirmPendingForTest());
+
+    // The status timer fires (and the supervisor announces changes) many times before a person has read the sentence.
+    for (int i = 0; i < 40; ++i)
+    {
+        app.timerCallbackForTest();
+        if (i % 7 == 0)
+            app.aiSupervisor().onChanged();
+    }
+    app.aiSupervisor().dismissAll();   // another changed()
+    EXPECT_TRUE (panel.isActConfirmPendingForTest()) << "a refresh that repeats the mode must not withdraw the question";
+    EXPECT_EQ (panel.getModeSwitchForTest().getSelectedIndex(), 2);
+    EXPECT_NE (app.aiMode(), AiMode::Act);
+
+    panel.getActConfirmButtonForTest().onClick();
+    ASSERT_EQ (app.aiMode(), AiMode::Act);
+    EXPECT_EQ (app.aiSupervisor().effectiveLlmMode(), AiMode::Act);
+    EXPECT_FALSE (panel.isActConfirmPendingForTest());
+    for (int i = 0; i < 10; ++i)
+        app.timerCallbackForTest();
+    EXPECT_EQ (app.aiMode(), AiMode::Act) << "the timer must not undo an answered confirmation either";
+
+    // A supervise turn: the model proposes the one legal deepen; the app applies it by itself.
+    juce::Thread::sleep (520);   // the supervisor does real work at most every 500 ms; the timer ticks above used the slot
+    app.aiSupervisor().requestManualCall();
+    app.tickAiForTest();
+    ASSERT_EQ (launcher->requests.size(), 1u);
+    const auto doc = juce::JSON::parse (launcher->requests[0].statePath);
+    ASSERT_TRUE (doc.isObject());
+    EXPECT_EQ (doc["ai_mode"].toString(), "act");
+    EXPECT_TRUE (doc["limits"].isObject()) << "the model is shown the limits in Act";
+    const auto* notches = (*doc["slots"].getArray())[0]["notches"].getArray();
+    ASSERT_NE (notches, nullptr);
+    ASSERT_EQ (notches->size(), 1);
+    const auto nid = (juce::int64) (*notches)[0]["nid"];
+    const auto rung = (double) (*notches)[0]["next_rung_db"];
+    const auto actions = juce::String ("{\"tool\": \"propose_deepen\", \"nid\": ") + juce::String (nid)
+                         + ", \"expect_hz\": 1000, \"target_db\": " + juce::String (rung, 3)
+                         + ", \"reason\": \"recurring_at_frequency\"}";
+    CopilotRunResult result;
+    result.status = CopilotRunResult::Status::ok;
+    result.exitCode = 0;
+    result.stdoutText = "{\"supervise\": true, \"generation\": " + juce::String ((int) app.aiSupervisor().generation())
+                        + ", \"actions\": [" + actions + "], \"usage\": {\"input_tokens\": 10, \"output_tokens\": 5}}";
+    launcher->deliver (result);
+    publishSnapshot (app, *controller, 3);
+
+    const auto& ledger = app.aiSupervisor().aiLedger();
+    ASSERT_EQ ((int) ledger.size(), 1);
+    EXPECT_EQ (ledger[0].source, AiApplySource::Autonomous);
+    EXPECT_EQ (ledger[0].state, AiEntryState::Applied);
+    EXPECT_EQ (gui::CopilotPanel::entryActorTag (ledger[0]), "AI");
+    EXPECT_DOUBLE_EQ (controller->depthDbForTest (0, 0), rung) << "one rung, applied with no click";
+    EXPECT_TRUE (app.aiSupervisor().proposals().empty()) << "applied, so off the book";
+
+    // The operator takes it back.
+    const auto undo = app.aiSupervisor().undoAiEntry (ledger[0].id);
+    EXPECT_TRUE (undo.undone);
+    publishSnapshot (app, *controller, 3);
+    EXPECT_DOUBLE_EQ (controller->depthDbForTest (0, 0), -6.0);
+    dir.deleteRecursively();
+}
+
+TEST (LlmActConsole, TheEngineLeavingAutoOrLaneMMeasuringWithdrawsAPendingConfirmAndTheOperatorMayAskAgain)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    MainComponent app;
+    app.setAiUsableForTest (true);
+    app.requestMode (AudioEngine::Mode::Auto);
+    app.timerCallbackForTest();
+    auto& panel = app.getCopilotPanelForTest();
+    auto& act = panel.getModeSwitchForTest().getSegmentForTest (3);
+    ASSERT_TRUE (act.isEnabled());
+
+    // the engine leaves AUTO under a pending confirm
+    clickSegmentLlmAct (act);
+    ASSERT_TRUE (panel.isActConfirmPendingForTest());
+    app.requestMode (AudioEngine::Mode::Bypass);
+    app.timerCallbackForTest();
+    EXPECT_FALSE (panel.isActConfirmPendingForTest());
+    EXPECT_FALSE (act.isEnabled());
+    EXPECT_EQ (panel.getActNoteTextForTest(), gui::CopilotPanel::actBlockText (gui::CopilotPanel::ActBlock::NeedsAuto));
+    panel.getActConfirmButtonForTest().onClick();   // a stale click does nothing
+    EXPECT_NE (app.aiMode(), AiMode::Act);
+    EXPECT_FALSE (app.aiSupervisor().actLocked());
+
+    // back in AUTO: selectable again
+    app.requestMode (AudioEngine::Mode::Auto);
+    app.timerCallbackForTest();
+    EXPECT_TRUE (act.isEnabled());
+
+    // lane M measures under a pending confirm
+    clickSegmentLlmAct (act);
+    ASSERT_TRUE (panel.isActConfirmPendingForTest());
+    app.setSoundcheckLockForTest (MainComponent::SoundcheckLock::Measuring);
+    app.timerCallbackForTest();
+    EXPECT_FALSE (panel.isActConfirmPendingForTest());
+    EXPECT_FALSE (act.isEnabled());
+    app.setAiMode (AiMode::Act);
+    EXPECT_NE (app.aiMode(), AiMode::Act) << "refused up front while measuring";
+    EXPECT_FALSE (app.aiSupervisor().actLocked()) << "refusing is not a demotion";
+    app.setSoundcheckLockForTest (MainComponent::SoundcheckLock::None);
+    app.timerCallbackForTest();
+    EXPECT_TRUE (act.isEnabled());
+
+    // On, then BYPASS ends it; nothing re-arms by itself; AUTO + the confirm step brings it back.
+    clickSegmentLlmAct (act);
+    panel.getActConfirmButtonForTest().onClick();
+    ASSERT_EQ (app.aiMode(), AiMode::Act);
+    app.requestMode (AudioEngine::Mode::Bypass);
+    app.timerCallbackForTest();
+    EXPECT_EQ (app.aiMode(), AiMode::Suggest);
+    EXPECT_FALSE (app.aiSupervisor().actLocked());
+    app.requestMode (AudioEngine::Mode::Auto);
+    for (int i = 0; i < 5; ++i)
+        app.timerCallbackForTest();
+    EXPECT_EQ (app.aiMode(), AiMode::Suggest) << "nothing re-arms by itself";
+    EXPECT_EQ (panel.getActNoteTextForTest(), gui::CopilotPanel::demotionText (AiDemotion::EngineOrMeasuring));
+    clickSegmentLlmAct (act);
+    panel.getActConfirmButtonForTest().onClick();
+    EXPECT_EQ (app.aiMode(), AiMode::Act);
+    EXPECT_TRUE (panel.getActNoteTextForTest().isEmpty()) << "re-entering answers the notice";
 }

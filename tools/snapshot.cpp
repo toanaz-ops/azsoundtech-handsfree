@@ -940,9 +940,9 @@ int main (int argc, char** argv)
         // 1. two REAL applies through the production door, then one REAL undo.
         app.aiSupervisor().setAiProposalsForTest ({ makeProposal (1, 0, 6, 3150.0,  -9.0, Tool::Deepen, Reason::RecurringAtFrequency, 0),
                                                     makeProposal (2, 0, 7,  780.0, -12.0, Tool::Deepen, Reason::StillRingingAtDepth, 0) });
-        const auto first = app.aiSupervisor().applyShownProposal (1, AiApplySource::HumanClick);
+        const auto first = app.aiSupervisor().applyShownProposal (1);
         settle();
-        const auto second = app.aiSupervisor().applyShownProposal (2, AiApplySource::HumanClick);
+        const auto second = app.aiSupervisor().applyShownProposal (2);
         settle();
         if (! first.applied || ! second.applied)
         {
@@ -1013,6 +1013,12 @@ int main (int argc, char** argv)
         // (setAiUsableForTest: no key is stored here) and the one proposal, which the production validator accepts.
         {
             app.setAiUsableForTest (true);   // "key stored + consent", the preconditions of the TU LAI segment
+            // A configured console: the usable flag above, plus a session log the supervisor can name, so the
+            // status line says what it says on a real rig (TU LAI), not "not configured" under a lit TU LAI.
+            const auto actLog = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                    .getChildFile ("handsfree-snapshot-act-log.jsonl");
+            actLog.replaceWithText ("{}\n");
+            app.setAiLogFileForTest (actLog);
             const auto clickSeg = [] (juce::Button& b) { b.setToggleState (true, juce::dontSendNotification); b.onClick(); };
             auto& panel = app.getCopilotPanelForTest();
             clickSeg (panel.getModeSwitchForTest().getSegmentForTest (3));
@@ -1040,7 +1046,7 @@ int main (int argc, char** argv)
             autoP.generation = 2;
             app.aiSupervisor().setAiProposalsForTest ({ autoP });
             app.aiSupervisor().captureStateForTest();
-            const auto out = app.aiSupervisor().applyShownProposal (5, AiApplySource::Autonomous);
+            const auto out = app.aiSupervisor().applyAutonomousForTest (5);
             settle();
             if (! out.applied)
             {
@@ -1048,6 +1054,8 @@ int main (int argc, char** argv)
                           << (out.refusal ? aiRefusalName (*out.refusal) : "-") << ")" << std::endl;
                 return 1;
             }
+            juce::Thread::sleep (520);   // the supervisor's own tick runs at most every 500 ms
+            app.tickAiForTest();         // so the status line reflects a configured, idle TU LAI
             app.resized();
             std::cout << "console-ai-act: mode TU LAI active; ledger = a BAN row (human click) and an AI row (autonomous apply, "
                          "REAL, through the single door); the D>A mark on the deepened detector notch." << std::endl;

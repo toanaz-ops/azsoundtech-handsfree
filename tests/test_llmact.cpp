@@ -19,6 +19,7 @@
 #include "gui/DumbStatus.h"
 #include "app/MainComponent.h"
 #include "app/NotchController.h"
+#include "app/SidecarRunner.h"
 #include "dsp/ClockSource.h"
 #include "dsp/LockFreeRingBuffer.h"
 #include "dsp/NotchCommand.h"
@@ -33,6 +34,8 @@
 #include <regex>
 #include <set>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace
@@ -293,6 +296,17 @@ struct ActRig
         sp.proposal = p;
         sp.slot = 0;
         sp.hz = p.expectHz;
+        {
+            NotchController::SnapshotBuffer snap {};
+            controller.copySnapshot (snap);
+            for (std::uint32_t i = 0; i < snap.notchCount; ++i)
+                if (snap.notches[i].nid == AiSupervisor::localNidOf (p.nid))
+                {
+                    sp.lane = snap.notches[i].channel;
+                    sp.index = snap.notches[i].index;
+                    sp.hz = snap.notches[i].frequency;
+                }
+        }
         sp.receivedMs = supNow();
         sp.epoch = sup->epoch();
         auto book = sup->proposals();   // what is on the book now (applied ones have left it)
@@ -327,8 +341,8 @@ struct ActRig
         const auto next = aiNextRungDb (depth (index), controller.ceilingDbForTest (0, index));
         return next ? *next : 0.0;
     }
-    AiApplyLedger::ApplyOutcome autonomous (std::uint32_t id) { return sup->applyShownProposal (id, AiApplySource::Autonomous); }
-    AiApplyLedger::ApplyOutcome click (std::uint32_t id) { return sup->applyShownProposal (id, AiApplySource::HumanClick); }
+    AiApplyLedger::ApplyOutcome autonomous (std::uint32_t id) { return sup->applyAutonomousForTest (id); }
+    AiApplyLedger::ApplyOutcome click (std::uint32_t id) { return sup->applyShownProposal (id); }
 
     // --- a real supervise turn through the launcher -------------------------------------------------------
     /** Waits `gapMs`, asks for a manual call, ticks (the call starts) and delivers `actions` as the result. */
@@ -517,8 +531,8 @@ TEST (LlmAct, BypassCancelsInFlight)
 
         EXPECT_GE (r.launcher->cancels, 1) << "the call in flight is cancelled";
         EXPECT_EQ (r.callStatus ("cancelled"), 1);
-        EXPECT_EQ (r.sup->requestedMode(), AiMode::Suggest) << "the switch moves: Act is over for this session";
-        EXPECT_TRUE (r.sup->actLocked());
+        EXPECT_EQ (r.sup->requestedMode(), AiMode::Suggest) << "the switch moves: Act is over until the operator re-enters it";
+        EXPECT_FALSE (r.sup->actLocked()) << "D20: situational, not sticky";
         ASSERT_EQ (r.demotions.size(), 1u);
         EXPECT_EQ (r.demotions[0], AiDemotion::EngineOrMeasuring);
         const auto modes = r.events_of ("ai_mode");
@@ -832,11 +846,15 @@ TEST (LlmAct, HumanUndoBlocksTheNotch)
 
 namespace
 {
-void expectDemoted (ActRig& r, AiDemotion cause, const char* causeName)
+// D20: a JUDGEMENT breaker (the AI misbehaved) is sticky for the session; a SITUATIONAL one (the world changed
+// under it) ends Act but leaves it re-enterable. `sticky` is what the test expects, and it is checked against
+// aiDemotionIsSticky so the two cannot drift.
+void expectDemoted (ActRig& r, AiDemotion cause, const char* causeName, bool sticky)
 {
+    EXPECT_EQ (aiDemotionIsSticky (cause), sticky);
     EXPECT_EQ (r.sup->requestedMode(), AiMode::Suggest);
     EXPECT_EQ (r.sup->effectiveLlmMode(), AiMode::Suggest);
-    EXPECT_TRUE (r.sup->actLocked());
+    EXPECT_EQ (r.sup->actLocked(), sticky);
     ASSERT_TRUE (r.sup->lastDemotion().has_value());
     EXPECT_EQ (*r.sup->lastDemotion(), cause);
     ASSERT_EQ (r.demotions.size(), 1u);
@@ -848,13 +866,18 @@ void expectDemoted (ActRig& r, AiDemotion cause, const char* causeName)
     EXPECT_EQ (modes[0]["cause"].toString(), causeName);
     EXPECT_EQ (modes[0]["mode"].toString(), "suggest");
     EXPECT_EQ (modes[0]["effective_llm"].toString(), "suggest");
-    // The session is locked: Act cannot be selected again, whoever asks.
     r.sup->setRequestedMode (AiMode::Act);
-    EXPECT_EQ (r.sup->requestedMode(), AiMode::Suggest);
+    if (sticky)
+        EXPECT_EQ (r.sup->requestedMode(), AiMode::Suggest) << "the session is locked: Act cannot be selected again, whoever asks";
+    else
+    {
+        EXPECT_EQ (r.sup->requestedMode(), AiMode::Act) << "re-enterable: nothing re-armed by itself, but the operator may";
+        EXPECT_FALSE (r.sup->lastDemotion().has_value()) << "re-entering answers the old notice";
+    }
 }
 } // namespace
 
-TEST (LlmAct, CircuitBreakerDemotesOnThreeConsecutiveFailedTurns)
+TEST (LlmAct, CircuitBreakerDemotesStickyOnThreeConsecutiveFailedTurns)
 {
     ActRig r;
     r.place (0, 1000.0, -6.0);
@@ -873,11 +896,11 @@ TEST (LlmAct, CircuitBreakerDemotesOnThreeConsecutiveFailedTurns)
         ASSERT_EQ (r.launcher->requests.size(), before + 1) << i;
         r.launcher->deliver (bad);
     }
-    expectDemoted (r, AiDemotion::ConsecutiveFailures, "consecutive_failures");
+    expectDemoted (r, AiDemotion::ConsecutiveFailures, "consecutive_failures", true);
     EXPECT_EQ (r.sup->status().kind, AiSupervisor::StatusKind::Paused) << "the L3a pause is NOT lifted by the demotion";
 }
 
-TEST (LlmAct, CircuitBreakerDemotesOnThreeHumanUndosInTenMinutes)
+TEST (LlmAct, CircuitBreakerDemotesStickyOnThreeHumanUndosInTenMinutes)
 {
     ActRig r;
     eightNotches (r);
@@ -896,7 +919,7 @@ TEST (LlmAct, CircuitBreakerDemotesOnThreeHumanUndosInTenMinutes)
     EXPECT_EQ (r.sup->requestedMode(), AiMode::Act) << "two undos are an operator tidying up";
     r.skip (60 * kSec);
     EXPECT_TRUE (r.sup->undoAiEntry (entries[2]).undone);
-    expectDemoted (r, AiDemotion::HumanUndos, "human_undos");
+    expectDemoted (r, AiDemotion::HumanUndos, "human_undos", true);
 }
 
 TEST (LlmAct, TheUndoBreakerCountsOnlyTheLastTenMinutesAndOnlyAutonomousEntries)
@@ -930,41 +953,41 @@ TEST (LlmAct, TheUndoBreakerCountsOnlyTheLastTenMinutesAndOnlyAutonomousEntries)
     EXPECT_EQ (r.sup->requestedMode(), AiMode::Act);
 }
 
-TEST (LlmAct, CircuitBreakerDemotesWhenTheEngineLeavesAutoOrLaneMMeasures)
+TEST (LlmAct, SituationalDemotionEngineLeavesAutoOrLaneMMeasuresIsReEnterable)
 {
     {
         ActRig r;
         r.sup->noteWorldEvent (AiDemotion::EngineOrMeasuring);   // what MainComponent calls on requestMode / measuring
-        expectDemoted (r, AiDemotion::EngineOrMeasuring, "engine_or_measuring");
+        expectDemoted (r, AiDemotion::EngineOrMeasuring, "engine_or_measuring", false);
     }
     {
         ActRig r;
         r.engineMode = AiEngineMode::Bypass;   // no event at all: the tick backstop
         r.skip (1000.0);
         r.sup->tick();
-        expectDemoted (r, AiDemotion::EngineOrMeasuring, "engine_or_measuring");
+        expectDemoted (r, AiDemotion::EngineOrMeasuring, "engine_or_measuring", false);
     }
 }
 
-TEST (LlmAct, CircuitBreakerDemotesWhenConsentOrTheKeyGoes)
+TEST (LlmAct, SituationalDemotionConsentOrTheKeyGoesIsReEnterable)
 {
     ActRig r;
     const auto nid = r.place (0, 1000.0, -6.0);
     const auto rung = r.rungFor (0);
     const auto gen = r.startCall();
     r.sup->abortAndDropPending();   // what MainComponent calls when consent is withdrawn / a key is deleted
-    expectDemoted (r, AiDemotion::CredentialsLost, "credentials_lost");
+    expectDemoted (r, AiDemotion::CredentialsLost, "credentials_lost", false);
     EXPECT_EQ (r.callStatus ("cancelled"), 1);
     r.launcher->deliver (okResult (output (gen, deepenJson (nid, 1000.0, rung))));
     EXPECT_TRUE (r.sup->aiLedger().empty()) << "the late answer of a call made with a key that is gone is dropped";
     EXPECT_DOUBLE_EQ (r.depth (0), -6.0);
 }
 
-TEST (LlmAct, CircuitBreakerDemotesOnADeviceRestartPresetLoadOrClearAll)
+TEST (LlmAct, SituationalDemotionDeviceRestartPresetLoadOrClearAllIsReEnterable)
 {
     ActRig r;
     r.sup->noteWorldEvent (AiDemotion::WorldChanged);
-    expectDemoted (r, AiDemotion::WorldChanged, "world_changed");
+    expectDemoted (r, AiDemotion::WorldChanged, "world_changed", false);
 }
 
 TEST (LlmAct, NothingDemotesBelowActAndAModeChangeIsNotABreaker)
@@ -1003,9 +1026,9 @@ TEST (LlmAct, EveryDemotionAndRefusalHasANameAndASentence)
         EXPECT_FALSE (s.containsChar ((juce::juce_wchar) 0x00c3));   // no mojibake
         EXPECT_FALSE (s.containsChar ((juce::juce_wchar) 0xfffd));
     }
-    ASSERT_EQ ((int) AiRefusal::NotchOffLimits, 25) << "the LAST refusal";
+    ASSERT_EQ ((int) AiRefusal::NotchHoldBudgetSpent, 26) << "the LAST refusal";
     std::set<juce::String> refusals;
-    for (int i = (int) AiRefusal::TooManyDeepensInTurn; i <= (int) AiRefusal::NotchOffLimits; ++i)
+    for (int i = (int) AiRefusal::TooManyDeepensInTurn; i <= (int) AiRefusal::NotchHoldBudgetSpent; ++i)
     {
         EXPECT_STRNE (aiRefusalName ((AiRefusal) i), "");
         const auto t = gui::CopilotPanel::refusalText ((AiRefusal) i);
@@ -1017,6 +1040,24 @@ TEST (LlmAct, EveryDemotionAndRefusalHasANameAndASentence)
 // ===========================================================================
 // 8. The single door.
 // ===========================================================================
+
+namespace
+{
+// D20 item 8b: a second door is a COMPILE error, not only a failing lint.
+template <class S, class = void> struct CanApplyWithASource : std::false_type {};
+template <class S>
+struct CanApplyWithASource<S, std::void_t<decltype (std::declval<S&>().applyShownProposal (1u, AiApplySource::Autonomous))>>
+    : std::true_type {};
+template <class S, class = void> struct CanCallApplyImpl : std::false_type {};
+template <class S>
+struct CanCallApplyImpl<S, std::void_t<decltype (std::declval<S&>().applyImpl (1u, AiApplySource::Autonomous))>>
+    : std::true_type {};
+static_assert (! CanApplyWithASource<AiSupervisor>::value,
+               "the public door takes no source: the Autonomous source must not be an argument anyone can pass");
+static_assert (! CanCallApplyImpl<AiSupervisor>::value, "applyImpl is private to the supervisor");
+static_assert (std::is_invocable_r_v<AiApplyLedger::ApplyOutcome, decltype (&AiSupervisor::applyShownProposal), AiSupervisor&, std::uint32_t>,
+               "the operator's door: applyShownProposal (id)");
+} // namespace
 
 TEST (LlmAct, TheAutonomousPathHasNoSecondDoor)
 {
@@ -1045,9 +1086,11 @@ TEST (LlmAct, TheAutonomousPathHasNoSecondDoor)
         return (int) std::distance (std::sregex_iterator (text.begin(), text.end(), re), std::sregex_iterator());
     };
     const std::regex usesAutonomous (R"(AiApplySource::Autonomous)");
-    const std::regex callsDoor (R"(\bapplyShownProposal\s*\()");
     const std::regex callsLedgerApply (R"(\bledger_\s*\.\s*apply\s*\()");
-    const std::regex autonomousDoor (R"(applyShownProposal\s*\([^;)]*Autonomous)");
+    const std::regex autonomousDoor (R"(\bapplyImpl\s*\([^;)]*Autonomous)");
+    const std::regex testSeam (R"(\bapplyAutonomousForTest\b)");
+    // A cast or a brace / paren construction conjures an enumerator without naming it.
+    const std::regex conjured (R"((\(\s*AiApplySource\s*\)|static_cast\s*<\s*AiApplySource\s*>|reinterpret_cast\s*<\s*AiApplySource\s*>|\bAiApplySource\s*[{(]|\bAiApplySource\s+\w+\s*[{=]\s*(?!\s|AiApplySource::|\}|source\b|src\b)))");
 
     juce::Array<juce::File> all;
     srcRoot.findChildFiles (all, juce::File::findFiles, true, "*.cpp;*.h");
@@ -1064,37 +1107,46 @@ TEST (LlmAct, TheAutonomousPathHasNoSecondDoor)
             if (name == into)
                 raw += injected;
             const auto text = strip (raw);
-            const bool allowedAutonomous = name == "AiAction.cpp" || name == "AiAction.h" || name == "AiApplyLedger.cpp"
+            const bool mayNameAutonomous = name == "AiAction.cpp" || name == "AiAction.h" || name == "AiApplyLedger.cpp"
                                            || name == "AiApplyLedger.h" || name == "AiSupervisor.cpp"
-                                           || name == "AiSupervisor.h" || name == "snapshot.cpp"
+                                           || name == "AiSupervisor.h"
                                            || name == "CopilotPanel.cpp";   // the AI / BAN tag only READS the source
-            if (! allowedAutonomous && std::regex_search (text, usesAutonomous))
+            if (! mayNameAutonomous && std::regex_search (text, usesAutonomous))
                 bad.push_back ("names the Autonomous source: " + name.toStdString());
+            if (std::regex_search (text, conjured))
+                bad.push_back ("conjures an AiApplySource without naming it: " + name.toStdString());
+            if (name != "AiSupervisor.h" && name != "snapshot.cpp" && std::regex_search (text, testSeam))
+                bad.push_back ("uses the autonomous TEST seam outside tests: " + name.toStdString());
+            if (name != "AiSupervisor.cpp" && name != "AiSupervisor.h" && std::regex_search (text, autonomousDoor))
+                bad.push_back ("the private door is called as the AI outside the supervisor: " + name.toStdString());
+            if ((name == "AiSupervisor.h" || name == "AiSupervisor.cpp") && count (text, usesAutonomous) != 1)
+                bad.push_back (name.toStdString() + " must name the Autonomous source exactly once (the seam / the onResult loop)");
+            if (name == "AiSupervisor.h" && count (text, autonomousDoor) != 1)
+                bad.push_back ("AiSupervisor.h: the test seam is the only place that may pass Autonomous");
             if (name == "AiSupervisor.cpp")
             {
-                if (count (text, usesAutonomous) != 1 || count (text, autonomousDoor) != 1)
+                if (count (text, autonomousDoor) != 1)
                     bad.push_back ("AiSupervisor.cpp must pass the Autonomous source in exactly one place (the onResult loop)");
                 if (count (text, callsLedgerApply) != 1)
-                    bad.push_back ("AiSupervisor.cpp must reach the ledger's apply in exactly one place (applyShownProposal)");
+                    bad.push_back ("AiSupervisor.cpp must reach the ledger's apply in exactly one place (applyImpl)");
             }
-            // Only the supervisor itself (and the snapshot renderer, which stages a ledger) may CALL the door with
-            // the Autonomous source; MainComponent and the panel only ever pass HumanClick.
-            if (name != "AiSupervisor.cpp" && name != "snapshot.cpp" && std::regex_search (text, autonomousDoor))
-                bad.push_back ("the door is called as the AI outside the supervisor: " + name.toStdString());
         }
         return bad;
     };
 
     const auto bad = scan();
     EXPECT_TRUE (bad.empty()) << (bad.empty() ? std::string() : bad.front());
-    // Teeth: the scan must see a second door added anywhere it claims to cover.
-    EXPECT_FALSE (scan ("\nvoid x() { s->applyShownProposal (1, AiApplySource::Autonomous); }", "MainComponent.cpp").empty());
-    EXPECT_FALSE (scan ("\nvoid x() { s->applyShownProposal (1, AiApplySource::Autonomous); }", "CopilotPanel.cpp").empty());
+    // Teeth: the scan sees every way of adding a second door.
+    EXPECT_FALSE (scan ("\nvoid x() { s->applyAutonomousForTest (1); }", "MainComponent.cpp").empty());
+    EXPECT_FALSE (scan ("\nvoid x() { s->applyAutonomousForTest (1); }", "CopilotPanel.cpp").empty());
     EXPECT_FALSE (scan ("\nvoid x() { ledger_.apply (p, 1, 1, 1, l, pol, src); }", "AiSupervisor.cpp").empty());
     EXPECT_FALSE (scan ("\nvoid x() { f (AiApplySource::Autonomous); }", "AiSupervisor.cpp").empty());
-    EXPECT_TRUE (scan ("\n// applyShownProposal (1, AiApplySource::Autonomous);", "MainComponent.cpp").empty()) << "a comment is not a call";
-    const auto text = strip (srcRoot.getChildFile ("app/AiSupervisor.cpp").loadFileAsString().toStdString());
-    EXPECT_GE (count (text, callsDoor), 1);
+    EXPECT_FALSE (scan ("\nvoid x() { f (AiApplySource::Autonomous); }", "MainComponent.cpp").empty());
+    EXPECT_FALSE (scan ("\nvoid x() { applyImpl (1, src); applyImpl (2, AiApplySource::Autonomous); }", "AiSupervisor.cpp").empty());
+    EXPECT_FALSE (scan ("\nvoid x (int v) { auto s = (AiApplySource) v; }", "MainComponent.cpp").empty()) << "a C cast";
+    EXPECT_FALSE (scan ("\nvoid x (int v) { auto s = static_cast<AiApplySource> (v); }", "AiSupervisor.cpp").empty()) << "static_cast";
+    EXPECT_FALSE (scan ("\nvoid x (int v) { AiApplySource s { 1 }; }", "NotchListPanel.cpp").empty()) << "brace construction";
+    EXPECT_TRUE (scan ("\n// applyAutonomousForTest (1); (AiApplySource) v", "MainComponent.cpp").empty()) << "a comment is not a call";
 }
 
 // ===========================================================================
@@ -1126,7 +1178,7 @@ TEST (LlmAct, LiveTapPropertyTestKeepsEveryRuleAndEveryLimit)
 
     struct Rec { std::int64_t ms; int index; std::uint32_t nid; Tool tool; std::uint32_t gen; };
     std::set<std::uint32_t> seenEntries;
-    std::map<std::uint32_t, std::int64_t> undoneAt;   // nid -> time of the latest human undo of an autonomous entry
+    std::map<int, std::int64_t> undoneAt;   // index (= bin) -> time of the latest human undo of an autonomous entry
     std::vector<std::int64_t> undoTimes;
     std::string failure;
     const auto fail = [&] (const std::string& why) { if (failure.empty()) failure = why; };
@@ -1134,21 +1186,39 @@ TEST (LlmAct, LiveTapPropertyTestKeepsEveryRuleAndEveryLimit)
     std::map<std::uint32_t, std::pair<float, float>> hzQ;   // nid -> (hz, q) since its placement
     std::map<std::uint32_t, int> perGenDeepen, perGenHold, perGenRelease;
     std::map<std::pair<std::uint32_t, std::uint32_t>, int> perGenNotch;
-    std::map<std::uint32_t, std::int64_t> lastDeepenOnNid;
+    std::map<int, std::int64_t> lastDeepenOnIndex;   // D20: keyed by place, so a re-placed notch does not get a fresh budget
+    std::map<int, std::deque<std::int64_t>> holdTimesOnIndex;
     std::deque<std::int64_t> window;
     std::int64_t lastRelease = -1;
-    int delivered = 0, garbage = 0, turnsApplied = 0;
+    int delivered = 0, garbage = 0, turnsApplied = 0, autoTurns = 0, manualTurns = 0, autoFails = 0, ceilingMoves = 0;
     int deepens = 0, holds = 0, releases = 0;
     std::map<std::string, int> refusalsSeen;
     const int target = 5000;
     int iterations = 0;
     int sinceReplace = 0;
+    double ceilingNow = -24.0;
 
     while (delivered < target && iterations < 40000 && failure.empty())
     {
         ++iterations;
         // --- the world moves: the clock jumps, the tap stays live, a tone comes and goes ------------------------
-        r.skip ((double) (121 * kSec + (rng() % (600 * kSec))));
+        // Step the clock: mostly just past the 2-minute call gap (bursts that fill the 10-minute window), sometimes
+        // minutes, sometimes an hour (windows and gaps expire).
+        {
+            const int stepKind = rnd (10);
+            const std::int64_t step = stepKind < 5 ? 121 * kSec + (std::int64_t) (rng() % (30 * kSec))
+                                    : stepKind < 8 ? 121 * kSec + (std::int64_t) (rng() % (600 * kSec))
+                                    : stepKind < 9 ? 20 * kSec + (std::int64_t) (rng() % (90 * kSec))
+                                                   : 3000 * kSec + (std::int64_t) (rng() % (900 * kSec));
+            r.skip ((double) step);
+        }
+        if (iterations % 25 == 0)   // the slider ceiling moves mid-run (new notches get it; old ones keep theirs)
+        {
+            const double ceilings[3] = { -12.0, -18.0, -24.0 };
+            ceilingNow = ceilings[rnd (3)];
+            r.controller.setNotchDefaults (30.0, ceilingNow);
+            ++ceilingMoves;
+        }
         toneOn = rnd (3) == 0;
         for (int b = 0; b < 5; ++b)
             r.pump (toneOn ? tone.hop() : r.noise.hop());
@@ -1236,11 +1306,19 @@ TEST (LlmAct, LiveTapPropertyTestKeepsEveryRuleAndEveryLimit)
                 break;
         }
 
+        if (r.sup->consecutiveFailuresForTest() >= 2)
+            isGarbage = false;   // a third failed AUTOMATIC call in a row is the sticky breaker (its own test): lift it
+        const bool automatic = r.sup->consecutiveFailuresForTest() >= 2 || rnd (2) == 0;
         const auto before = r.launcher->requests.size();
-        r.sup->requestManualCall();
+        if (automatic)
+            for (int k = 0; k < 3; ++k)   // the third placement at one frequency in 10 minutes is the recurring_bin trigger
+                r.sup->notePlacement (0, 0, (float) freqs[rnd (8)], r.supNow());
+        else
+            r.sup->requestManualCall();
         r.sup->tick();
         if (r.launcher->requests.size() == before)
             continue;   // the 12/hour cap or the gap held this one back: the clock keeps moving
+        ++(automatic ? autoTurns : manualTurns);
         const auto gen = r.sup->generation();
         const auto ledgerBefore = r.sup->aiLedger().size();
         if (isGarbage)
@@ -1250,6 +1328,8 @@ TEST (LlmAct, LiveTapPropertyTestKeepsEveryRuleAndEveryLimit)
             juce::String text = g == 0 ? "not json at all" : g == 1 ? "{\"supervise\": true, \"generation\": " + juce::String ((int) gen) + ", \"actions\": \"x\"}"
                               : g == 2 ? output (gen + 5, "") : g == 3 ? "{\"actions\": []}" : "[]";
             r.launcher->deliver (okResult (text));
+            if (automatic)
+                ++autoFails;
         }
         else
         {
@@ -1257,11 +1337,16 @@ TEST (LlmAct, LiveTapPropertyTestKeepsEveryRuleAndEveryLimit)
             for (int k = 0; k < acts.size(); ++k)
                 joined += (k > 0 ? "," : "") + acts[k];
             r.launcher->deliver (okResult (output (gen, joined)));
+            if (automatic)
+                autoFails = 0;
         }
         ++delivered;
         if (r.sup->requestedMode() != AiMode::Act)
         {
-            fail ("Act ended during the fuzz without a breaker being asked for (iteration " + std::to_string (iterations) + ")");
+            fail ("Act ended during the fuzz without a breaker being asked for (iteration " + std::to_string (iterations) + ", cause "
+                 + (r.sup->lastDemotion() ? aiDemotionName (*r.sup->lastDemotion()) : "none") + ", autoFails " + std::to_string (autoFails)
+                 + ", failures " + std::to_string (r.sup->consecutiveFailuresForTest()) + ", kind " + std::to_string (kind) + ", automatic "
+                 + std::to_string (automatic) + ", garbage " + std::to_string (isGarbage) + ", calls " + [&] { std::string o; for (const auto& v : r.events_of ("ai_call")) o += v["status"].toString().toStdString() + "/" + v["trigger"].toString().toStdString() + " "; return o; }() + ")");
             break;
         }
 
@@ -1280,15 +1365,23 @@ TEST (LlmAct, LiveTapPropertyTestKeepsEveryRuleAndEveryLimit)
                     if (e.toDb > 0.0) fail ("an autonomous deepen above 0 dB");
                     if (e.toDb < -24.001) fail ("an autonomous deepen past the slider ceiling");
                     if (++perGenDeepen[a.gen] > kAiMaxDeepensPerTurn) fail ("3 autonomous deepens in one turn");
-                    const auto it = lastDeepenOnNid.find (a.nid);
-                    if (it != lastDeepenOnNid.end() && a.ms - it->second < kAiDeepenGapPerNotchMs)
-                        fail ("a notch was deepened twice by the AI inside 5 minutes");
-                    lastDeepenOnNid[a.nid] = a.ms;
+                    if (e.toDb < r.controller.ceilingDbForTest (0, e.index) - 0.001)
+                        fail ("an autonomous deepen past the notch's own ceiling");
+                    const auto it = lastDeepenOnIndex.find (a.index);
+                    if (it != lastDeepenOnIndex.end() && a.ms - it->second < kAiDeepenGapPerNotchMs)
+                        fail ("a notch place was deepened twice by the AI inside 5 minutes (re-placing must not reset it)");
+                    lastDeepenOnIndex[a.index] = a.ms;
                 }
                 if (e.proposal.tool == Tool::Hold)
                 {
                     ++holds;
                     if (++perGenHold[a.gen] > kAiMaxHoldsPerTurn) fail ("3 autonomous holds in one turn");
+                    auto& times = holdTimesOnIndex[a.index];
+                    times.push_back (a.ms);
+                    while (! times.empty() && a.ms - times.front() >= kAiHoldWindowMs)
+                        times.pop_front();
+                    if ((int) times.size() > kAiMaxHoldsPerNotchPerWindow)
+                        fail ("a notch place was held more than twice in 60 minutes");
                 }
                 if (e.proposal.tool == Tool::Release)
                 {
@@ -1305,9 +1398,9 @@ TEST (LlmAct, LiveTapPropertyTestKeepsEveryRuleAndEveryLimit)
                     window.pop_front();
                 if ((int) window.size() > kAiMaxAutonomousPerWindow)
                     fail ("more than 6 autonomous actions in 10 minutes: " + std::to_string (window.size()));
-                const auto u = undoneAt.find (a.nid);
+                const auto u = undoneAt.find (a.index);
                 if (u != undoneAt.end() && a.ms >= u->second && a.ms - u->second < kAiUndoOffLimitsMs)
-                    fail ("an autonomous action on a notch within 10 minutes of the operator's undo");
+                    fail ("an autonomous action on a notch place within 10 minutes of the operator's undo");
             }
         if (ledger.size() > ledgerBefore)
             ++turnsApplied;
@@ -1347,7 +1440,7 @@ TEST (LlmAct, LiveTapPropertyTestKeepsEveryRuleAndEveryLimit)
                         if (r.sup->undoAiEntry (it->id).undone)
                         {
                             undoTimes.push_back (now);
-                            undoneAt[it->localNid] = now;
+                            undoneAt[it->index] = now;
                         }
                         break;
                     }
@@ -1359,7 +1452,9 @@ TEST (LlmAct, LiveTapPropertyTestKeepsEveryRuleAndEveryLimit)
               << " refusals: too_many_deepens " << refusalsSeen["too_many_deepens_in_turn"] << " too_many_holds "
               << refusalsSeen["too_many_holds_in_turn"] << " notch_acted " << refusalsSeen["notch_acted_this_turn"]
               << " rolling " << refusalsSeen["rolling_limit_reached"] << " deepen_too_soon "
-              << refusalsSeen["notch_deepen_too_soon"] << " off_limits " << refusalsSeen["notch_off_limits"] << "\n";
+              << refusalsSeen["notch_deepen_too_soon"] << " off_limits " << refusalsSeen["notch_off_limits"]
+              << " hold_budget " << refusalsSeen["notch_hold_budget_spent"] << " | automatic turns " << autoTurns
+              << " manual " << manualTurns << " ceiling moves " << ceilingMoves << "\n";
     EXPECT_TRUE (failure.empty()) << failure;
     EXPECT_GE (delivered, 2000) << "the fuzz must reach thousands of turns, not stop early";
     // Teeth: it reached every kind of apply, and each new limit actually bit.
@@ -1378,7 +1473,7 @@ TEST (LlmAct, LiveTapPropertyTestKeepsEveryRuleAndEveryLimit)
         ActRig& rr = r;
         const auto before = rr.autonomousEntries();
         // Make sure there are three entries to take back, fresh.
-        rr.skip (11 * 60 * kSec);
+        rr.skip (61 * 60 * kSec);   // past every window, including the 60-minute hold budget
         replaceAll();
         rr.alignClock();
         std::vector<std::uint32_t> ids;
@@ -1448,8 +1543,9 @@ TEST (LlmAct, ActLoadsAsSuggest)
     app.requestMode (AudioEngine::Mode::Auto);
     app.setAiMode (AiMode::Act);
     EXPECT_EQ (app.aiMode(), AiMode::Act);
-    app.requestMode (AudioEngine::Mode::Bypass);   // a real engine-mode change: the breaker
+    app.requestMode (AudioEngine::Mode::Bypass);   // a real engine-mode change: situational, not sticky (D20)
     EXPECT_EQ (app.aiMode(), AiMode::Suggest);
+    EXPECT_FALSE (app.aiSupervisor().actLocked());
     const auto back = az::host::loadHostSettings (file);
     EXPECT_EQ (back.settings.product["ai_mode"].toString(), "suggest");
     dir.deleteRecursively();
@@ -1473,8 +1569,19 @@ TEST (LlmAct, RequiresKeyAndConsent)
     clickSegment (act);
     EXPECT_FALSE (panel.isActConfirmPendingForTest()) << "a disabled segment cannot even open the confirmation";
 
-    // With both: selectable. The note goes away.
+    // With both but the engine still in BYPASS (it STARTS there): greyed with its own fixed reason, refused up
+    // front -- and refusing is not a demotion, so nothing is locked.
     app.setAiUsableForTest (true);
+    app.tickAiForTest();
+    EXPECT_FALSE (act.isEnabled());
+    EXPECT_EQ (panel.getActNoteTextForTest(), gui::CopilotPanel::actBlockText (gui::CopilotPanel::ActBlock::NeedsAuto));
+    app.setAiMode (AiMode::Act);
+    EXPECT_NE (app.aiMode(), AiMode::Act);
+    EXPECT_FALSE (app.aiSupervisor().actLocked()) << "choosing Act in BYPASS must never lock the session";
+    EXPECT_FALSE (app.aiSupervisor().lastDemotion().has_value());
+
+    // AUTO: selectable. The note goes away.
+    app.requestMode (AudioEngine::Mode::Auto);
     app.tickAiForTest();
     EXPECT_TRUE (act.isEnabled());
     EXPECT_TRUE (panel.getActNoteTextForTest().isEmpty());
@@ -1487,17 +1594,22 @@ TEST (LlmAct, RequiresKeyAndConsent)
     app.setAiUsableForTest (false);
     app.tickAiForTest();
     EXPECT_EQ (app.aiMode(), AiMode::Suggest);
-    EXPECT_TRUE (app.aiSupervisor().actLocked());
+    EXPECT_FALSE (app.aiSupervisor().actLocked()) << "D20: losing the key is situational";
     ASSERT_TRUE (app.aiSupervisor().lastDemotion().has_value());
     EXPECT_EQ (*app.aiSupervisor().lastDemotion(), AiDemotion::CredentialsLost);
-    EXPECT_EQ (panel.getActNoteTextForTest(), gui::CopilotPanel::demotionText (AiDemotion::CredentialsLost));
+    EXPECT_EQ (panel.getActNoteTextForTest(), gui::CopilotPanel::actNoteText()) << "what is missing NOW is the reason shown";
     EXPECT_FALSE (act.isEnabled());
-    // Even with the key back, a breaker's lock holds until the app restarts.
+    // Nothing re-arms by itself when the key comes back ...
     app.setAiUsableForTest (true);
     app.tickAiForTest();
-    EXPECT_FALSE (act.isEnabled());
-    app.setAiMode (AiMode::Act);
-    EXPECT_NE (app.aiMode(), AiMode::Act);
+    EXPECT_EQ (app.aiMode(), AiMode::Suggest);
+    EXPECT_EQ (panel.getActNoteTextForTest(), gui::CopilotPanel::demotionText (AiDemotion::CredentialsLost))
+        << "with nothing missing, the notice says what ended it and that it can be switched back on";
+    EXPECT_TRUE (act.isEnabled()) << "... but the operator may choose it again (through the confirm step)";
+    clickSegment (act);
+    EXPECT_TRUE (panel.isActConfirmPendingForTest());
+    panel.getActConfirmButtonForTest().onClick();
+    EXPECT_EQ (app.aiMode(), AiMode::Act);
 }
 
 TEST (LlmAct, ConfirmStepRequiredAndCancellable)
@@ -1565,6 +1677,7 @@ TEST (LlmAct, ConfirmStepRequiredAndCancellable)
     {   // through the app
         MainComponent app;
         app.setAiUsableForTest (true);
+        app.requestMode (AudioEngine::Mode::Auto);
         app.tickAiForTest();
         auto& panel = app.getCopilotPanelForTest();
         app.setAiMode (AiMode::Suggest);
@@ -1608,6 +1721,7 @@ TEST (LlmAct, TheDumbModeLabelAppearsOnlyWhileActIsEffective)
     MainComponent app;
     EXPECT_TRUE (app.dumbInputsForTest().aiActing == false);
     app.setAiUsableForTest (true);
+    app.requestMode (AudioEngine::Mode::Auto);
     app.setAiMode (AiMode::Act);
     EXPECT_TRUE (app.dumbInputsForTest().aiActing);
     app.setAiMode (AiMode::Suggest);
@@ -1692,6 +1806,7 @@ TEST (LlmAct, ProductionWriterReproducesTheActModeFixtureAndSuggestStaysUnchange
     view.appliedInWindow = 3;
     view.deepenLockedS[1] = 120;
     view.offLimitsS[3] = 300;
+    view.holdsUsed[2] = kAiMaxHoldsPerNotchPerWindow;
     const auto produced = juce::JSON::parse (AiSupervisor::buildStateJson (st, 7, AiMode::Act, AiTrigger::RecurringBin, &view));
     juce::String why;
     EXPECT_TRUE (sameTree (produced, act, why)) << why;
@@ -1702,4 +1817,313 @@ TEST (LlmAct, ProductionWriterReproducesTheActModeFixtureAndSuggestStaysUnchange
     EXPECT_EQ (suggest, AiSupervisor::buildStateJson (st, 7, AiMode::Suggest, AiTrigger::RecurringBin, nullptr));
     EXPECT_FALSE (suggest.contains ("limits"));
     EXPECT_FALSE (suggest.contains ("off_limits_s"));
+}
+
+//==============================================================================
+// D20 fix round.
+//==============================================================================
+
+TEST (LlmAct, HoldBudgetPerNotchPerHourAndItIsKeyedByPlace)
+{
+    ActRig r;
+    eightNotches (r);
+    std::int64_t firstAt = 0;
+    // Two autonomous holds of the same notch; each is cancelled by hand on the controller (a live hold would refuse the next).
+    for (int i = 0; i < 2; ++i)
+    {
+        const auto nid = r.nidAt (0, 0);
+        const auto out = r.autonomous (r.show (ActRig::holdP (nid, kHz[0]), (std::uint32_t) (100 + i)));
+        ASSERT_TRUE (out.applied) << i;
+        if (i == 0)
+            firstAt = r.sup->aiLedger().back().appliedMs;
+        ASSERT_TRUE (r.controller.cancelHold (nid).ok());
+        r.skip (130 * kSec);
+        r.pumpQuiet();
+    }
+    const auto third = r.show (ActRig::holdP (r.nidAt (0, 0), kHz[0]), 102);
+    EXPECT_EQ (r.autonomous (third).refusal, AiRefusal::NotchHoldBudgetSpent);
+    // Another notch is untouched, and a human click is not subject to it.
+    EXPECT_TRUE (r.autonomous (r.show (ActRig::holdP (r.nidAt (0, 1), kHz[1]), 103)).applied);
+    EXPECT_TRUE (r.sup->applyShownProposal (r.show (ActRig::holdP (r.nidAt (0, 0), kHz[0]), 104)).applied)
+        << "a person may hold it";
+    ASSERT_TRUE (r.controller.cancelHold (r.nidAt (0, 0)).ok());
+
+    // The notch goes away and the detector re-places it at the same bin: the budget is the PLACE's.
+    r.controller.clearNotch (0, 0);
+    r.pumpQuiet (2);
+    const auto fresh = r.place (0, kHz[0] + 5.0, -6.0);
+    ASSERT_NE (fresh, 0u);
+    EXPECT_EQ (r.autonomous (r.show (ActRig::holdP (fresh, kHz[0] + 5.0), 105)).refusal, AiRefusal::NotchHoldBudgetSpent);
+
+    // The model is told: holds_left 0 on that notch (the next call's state file).
+    r.turn ("", 121 * kSec);
+    bool told = false;
+    const auto stateDoc = r.lastStateFile();
+    for (const auto& n : *(*stateDoc["slots"].getArray())[0]["notches"].getArray())
+        if ((juce::int64) n["nid"] == (juce::int64) fresh)
+            told = (int) n["holds_left"] == 0;
+    EXPECT_TRUE (told);
+    EXPECT_EQ ((int) stateDoc["limits"]["max_holds_per_notch_per_window"], kAiMaxHoldsPerNotchPerWindow);
+    EXPECT_EQ ((int) stateDoc["limits"]["hold_window_s"], (int) (kAiHoldWindowMs / 1000));
+    EXPECT_EQ ((int) stateDoc["limits"]["undo_breaker_count"], kAiUndoBreakerCount);
+    EXPECT_EQ ((int) stateDoc["limits"]["undo_breaker_window_s"], (int) (kAiUndoBreakerWindowMs / 1000));
+
+    // The boundary: one ms before the first hold is an hour old, still refused; at exactly an hour one is free again.
+    const auto again = r.show (ActRig::holdP (fresh, kHz[0] + 5.0), 106);
+    r.skipTo (firstAt + kAiHoldWindowMs - 1);
+    EXPECT_EQ (r.autonomous (again).refusal, AiRefusal::NotchHoldBudgetSpent);
+    r.skipTo (firstAt + kAiHoldWindowMs);
+    EXPECT_TRUE (r.autonomous (again).applied) << "the oldest hold has aged out of the 60 minutes";
+}
+
+TEST (LlmAct, TheOperatorsNoAndTheDeepenGapFollowTheNotchPlaceNotItsNid)
+{
+    {   // the operator undid an autonomous deepen; the notch is cleared and re-placed at the same bin
+        ActRig r;
+        eightNotches (r);
+        const auto n0 = r.nidAt (0, 0);
+        r.turn (deepenJson (n0, kHz[0], r.rungFor (0)));
+        ASSERT_EQ (r.autonomousEntries(), 1);
+        r.pumpQuiet (2);
+        r.skip (10 * kSec);
+        ASSERT_TRUE (r.sup->undoAiEntry (r.sup->aiLedger()[0].id).undone);
+        r.controller.clearNotch (0, 0);
+        r.pumpQuiet (2);
+        const auto fresh = r.place (0, kHz[0] + 5.0, -6.0);   // same lane, one bin away at most: the same place
+        ASSERT_NE (fresh, 0u);
+        ASSERT_NE (fresh, n0);
+        EXPECT_EQ (r.autonomous (r.show (ActRig::deepenP (fresh, kHz[0] + 5.0, r.rungFor (0)), 200)).refusal,
+                   AiRefusal::NotchOffLimits) << "the operator's 10-minute no survives a re-placement";
+        EXPECT_EQ (r.autonomous (r.show (ActRig::holdP (fresh, kHz[0] + 5.0), 201)).refusal, AiRefusal::NotchOffLimits);
+        // a place two bins away is a different notch
+        const auto far = r.place (1, kHz[0] + 3.0 * 23.4375, -6.0);
+        EXPECT_TRUE (r.autonomous (r.show (ActRig::holdP (far, kHz[0] + 3.0 * 23.4375), 202)).applied)
+            << "off-limits is per place, not per lane";
+    }
+    {   // the 5-minute deepen gap
+        ActRig r;
+        eightNotches (r);
+        const auto n1 = r.nidAt (0, 1);
+        r.turn (deepenJson (n1, kHz[1], r.rungFor (1)));
+        ASSERT_EQ (r.autonomousEntries(), 1);
+        r.pumpQuiet (2);
+        r.controller.clearNotch (0, 1);
+        r.pumpQuiet (2);
+        const auto fresh = r.place (1, kHz[1], -6.0);
+        ASSERT_NE (fresh, 0u);
+        EXPECT_EQ (r.autonomous (r.show (ActRig::deepenP (fresh, kHz[1], r.rungFor (1)), 210)).refusal,
+                   AiRefusal::NotchDeepenTooSoon) << "a fresh nid does not reset the 5-minute gap";
+    }
+}
+
+TEST (LlmAct, TheActBaseUrlMustBeHttpsOrLoopback)
+{
+    const auto ok = [] (const char* u) { return isActBaseUrlAllowed (u); };
+    // https anywhere valid
+    EXPECT_TRUE (ok ("https://api.example.com/v1"));
+    EXPECT_TRUE (ok ("https://example.com:8443/v1"));
+    // plain http: loopback only
+    EXPECT_TRUE (ok ("http://localhost"));
+    EXPECT_TRUE (ok ("http://localhost:8080/v1"));
+    EXPECT_TRUE (ok ("http://LOCALHOST:8080/v1")) << "case-insensitive host";
+    EXPECT_TRUE (ok ("http://localhost./v1")) << "a trailing dot is the same host";
+    EXPECT_TRUE (ok ("http://127.0.0.1:1234/v1"));
+    EXPECT_TRUE (ok ("http://127.255.255.254/"));
+    EXPECT_TRUE (ok ("http://[::1]/"));
+    EXPECT_TRUE (ok ("http://[::1]:8080/v1"));
+    EXPECT_TRUE (ok ("http://[0:0:0:0:0:0:0:1]/"));
+    EXPECT_TRUE (ok ("http://[0000:0000:0000:0000:0000:0000:0000:0001]:9/"));
+    EXPECT_TRUE (ok ("http://[::0001]/"));
+    EXPECT_TRUE (ok ("http://[0::1]/"));
+    // not loopback
+    EXPECT_FALSE (ok ("http://example.com"));
+    EXPECT_FALSE (ok ("http://192.168.1.10:8080/v1"));
+    EXPECT_FALSE (ok ("http://10.0.0.5/"));
+    EXPECT_FALSE (ok ("http://0.0.0.0/"));
+    EXPECT_FALSE (ok ("http://128.0.0.1/"));
+    EXPECT_FALSE (ok ("http://[::2]/"));
+    EXPECT_FALSE (ok ("http://[::]/"));
+    EXPECT_FALSE (ok ("http://[fe80::1]/"));
+    EXPECT_FALSE (ok ("http://[::ffff:127.0.0.1]/")) << "the mapped form is refused (the safe direction)";
+    // look-alikes and tricks
+    EXPECT_FALSE (ok ("http://localhost.evil.com/"));
+    EXPECT_FALSE (ok ("http://127.0.0.1.evil.com/"));
+    EXPECT_FALSE (ok ("http://localhost@evil.com/")) << "userinfo";
+    EXPECT_FALSE (ok ("http://127.0.0.1@evil.com/"));
+    EXPECT_FALSE (ok ("http://evil.com#@localhost/"));
+    EXPECT_FALSE (ok ("http://evil.com/?x=@localhost"));
+    EXPECT_FALSE (ok ("http://127.1/")) << "shorthand";
+    EXPECT_FALSE (ok ("http://2130706433/")) << "a decimal integer address";
+    EXPECT_FALSE (ok ("http://localhost:80a/"));
+    EXPECT_FALSE (ok ("http://[::1]x/"));
+    EXPECT_FALSE (ok ("http://[::1/"));
+    EXPECT_FALSE (ok ("HTTP://localhost/")) << "isValidCopilotBaseUrl already needs a lowercase scheme";
+    EXPECT_FALSE (ok ("ftp://localhost/"));
+    EXPECT_FALSE (ok ("http://local host/"));
+    EXPECT_FALSE (ok (""));
+    // Suggest / ask are unchanged: the base validator still accepts a plain http host (only Act is stricter).
+    EXPECT_TRUE (isValidCopilotBaseUrl ("http://example.com"));
+    EXPECT_TRUE (isValidCopilotBaseUrl ("http://192.168.1.10:8080/v1"));
+}
+
+TEST (LlmAct, TheGreyedReasonNamesWhatThisProviderNeedsAndAProviderChangeEndsAct)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    MainComponent app;
+    app.requestMode (AudioEngine::Mode::Auto);
+    auto& panel = app.getCopilotPanelForTest();
+    auto& act = panel.getModeSwitchForTest().getSegmentForTest (3);
+    auto& setup = app.getCopilotSetupPanelForTest();
+    const auto values = [] (const char* provider, const char* model, const char* url, bool consent)
+    {
+        gui::CopilotSetupValues v;
+        v.provider = provider; v.model = model; v.baseUrl = url; v.consent = consent;
+        return v;
+    };
+    const auto keyWord = juce::String::fromUTF8 ("kho\xc3\xa1 API");
+
+    // (a) per-provider reason: openai_compatible needs no KEY, so it must not be told it does.
+    setup.onValuesChanged (values ("openai_compatible", "m1", "http://localhost:8080/v1", false));
+    app.tickAiForTest();
+    EXPECT_FALSE (act.isEnabled());
+    EXPECT_EQ (app.actBlockForTest(), gui::CopilotPanel::ActBlock::NeedsServerAndConsent);
+    EXPECT_FALSE (panel.getActNoteTextForTest().contains (keyWord));
+    EXPECT_NE (panel.getActNoteTextForTest(), gui::CopilotPanel::actNoteText());
+    setup.onValuesChanged (values ("anthropic", "m1", "", true));
+    app.tickAiForTest();
+    EXPECT_EQ (app.actBlockForTest(), gui::CopilotPanel::ActBlock::NeedsKeyAndConsent) << "no key stored in this app";
+    EXPECT_TRUE (panel.getActNoteTextForTest().contains (keyWord));
+
+    // (c) the Act-only https rule: a plain http host off this machine is usable for Suggest but not for Act.
+    setup.onValuesChanged (values ("openai_compatible", "m1", "http://example.com:8080/v1", true));
+    app.tickAiForTest();
+    EXPECT_EQ (app.actBlockForTest(), gui::CopilotPanel::ActBlock::NeedsHttps);
+    EXPECT_FALSE (act.isEnabled());
+    EXPECT_EQ (panel.getActNoteTextForTest(), gui::CopilotPanel::actBlockText (gui::CopilotPanel::ActBlock::NeedsHttps));
+    app.setAiMode (AiMode::Suggest);
+    EXPECT_EQ (app.aiMode(), AiMode::Suggest) << "Suggest still works against that host";
+    app.setAiMode (AiMode::Act);
+    EXPECT_NE (app.aiMode(), AiMode::Act);
+    EXPECT_FALSE (app.aiSupervisor().actLocked());
+
+    // A loopback http host is fine; Act on.
+    setup.onValuesChanged (values ("openai_compatible", "m1", "http://localhost:8080/v1", true));
+    app.tickAiForTest();
+    ASSERT_EQ (app.actBlockForTest(), gui::CopilotPanel::ActBlock::None);
+    EXPECT_TRUE (act.isEnabled());
+    app.setAiMode (AiMode::Act);
+    ASSERT_EQ (app.aiMode(), AiMode::Act);
+
+    // (b) ANY change of provider / model / address while Act is on ends it -- even to another usable setup.
+    for (const auto& next : { values ("openai_compatible", "m2", "http://localhost:8080/v1", true),
+                              values ("openai_compatible", "m2", "https://api.example.com/v1", true),
+                              values ("openai_compatible", "m2", "http://127.0.0.1:9000/v1", true) })
+    {
+        setup.onValuesChanged (next);
+        EXPECT_EQ (app.aiMode(), AiMode::Suggest) << next.baseUrl << " " << next.model;
+        EXPECT_FALSE (app.aiSupervisor().actLocked()) << "situational: it may be confirmed again";
+        ASSERT_TRUE (app.aiSupervisor().lastDemotion().has_value());
+        EXPECT_EQ (*app.aiSupervisor().lastDemotion(), AiDemotion::CredentialsLost);
+        app.tickAiForTest();
+        EXPECT_TRUE (act.isEnabled());
+        clickSegment (act);
+        EXPECT_TRUE (panel.isActConfirmPendingForTest());
+        panel.getActConfirmButtonForTest().onClick();
+        ASSERT_EQ (app.aiMode(), AiMode::Act) << "re-entered through the confirm step";
+        // the same values again (an edit that changes nothing) do not end it
+        setup.onValuesChanged (next);
+        EXPECT_EQ (app.aiMode(), AiMode::Act);
+    }
+}
+
+TEST (LlmAct, EveryNumberInASentenceComesFromTheConstants)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    const auto minutes = [] (std::int64_t ms) { return juce::String ((int) (ms / 60000)); };
+    const auto has = [] (const juce::String& s, const juce::String& n)
+    {
+        // the number as a whole word
+        return s.contains (" " + n + " ") || s.contains (" " + n + ".") || s.contains ("(" + n + " ");
+    };
+    using P = gui::CopilotPanel;
+    EXPECT_TRUE (has (P::refusalText (AiRefusal::TooManyDeepensInTurn), juce::String (kAiMaxDeepensPerTurn)));
+    EXPECT_TRUE (has (P::refusalText (AiRefusal::TooManyHoldsInTurn), juce::String (kAiMaxHoldsPerTurn)));
+    EXPECT_TRUE (has (P::refusalText (AiRefusal::TooManyReleasesInTurn), juce::String (kAiMaxReleasesPerTurn)));
+    EXPECT_TRUE (has (P::refusalText (AiRefusal::RollingLimitReached), juce::String (kAiMaxAutonomousPerWindow)));
+    EXPECT_TRUE (has (P::refusalText (AiRefusal::RollingLimitReached), minutes (kAiAutonomousWindowMs)));
+    EXPECT_TRUE (has (P::refusalText (AiRefusal::NotchDeepenTooSoon), minutes (kAiDeepenGapPerNotchMs)));
+    EXPECT_TRUE (has (P::refusalText (AiRefusal::NotchOffLimits), minutes (kAiUndoOffLimitsMs)));
+    EXPECT_TRUE (has (P::refusalText (AiRefusal::NotchHoldBudgetSpent), juce::String (kAiMaxHoldsPerNotchPerWindow)));
+    EXPECT_TRUE (has (P::refusalText (AiRefusal::NotchHoldBudgetSpent), minutes (kAiHoldWindowMs)));
+    EXPECT_TRUE (has (P::refusalText (AiRefusal::ReleaseTooSoon), minutes (kAiMinReleaseGapMs)));
+    EXPECT_TRUE (has (P::explainerFor (AiMode::Act), juce::String (kAiMaxAutonomousPerWindow)));
+    EXPECT_TRUE (has (P::explainerFor (AiMode::Act), minutes (kAiAutonomousWindowMs)));
+    EXPECT_TRUE (has (P::demotionText (AiDemotion::HumanUndos), juce::String (kAiUndoBreakerCount)));
+    EXPECT_TRUE (has (P::demotionText (AiDemotion::HumanUndos), minutes (kAiUndoBreakerWindowMs)));
+    EXPECT_TRUE (has (P::demotionText (AiDemotion::ConsecutiveFailures), juce::String (kAiFailureBreakerCount)));
+    // and no template placeholder ever leaks
+    for (int i = 0; i <= (int) AiRefusal::NotchHoldBudgetSpent; ++i)
+    {
+        const auto t = P::refusalText ((AiRefusal) i);
+        EXPECT_FALSE (t.contains ("{n}") || t.contains ("{m}")) << i;
+    }
+    for (int i = 0; i <= (int) AiDemotion::WorldChanged; ++i)
+    {
+        const auto t = P::demotionText ((AiDemotion) i);
+        EXPECT_FALSE (t.contains ("{n}") || t.contains ("{m}")) << i;
+    }
+    EXPECT_FALSE (P::explainerFor (AiMode::Act).contains ("{n}"));
+    // the sidecar side reads the same numbers from the state file's `limits` (see the Python test).
+}
+
+TEST (LlmAct, TheCredentialStoreIsReadOnEventsOnlyNotOnATimer)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    MainComponent app;
+    const auto base = app.aiUsableReadsForTest();   // whatever construction needed
+    for (int i = 0; i < 60; ++i)
+        app.timerCallbackForTest();                  // the 200 ms status timer, many times, in Off
+    app.setAiMode (AiMode::Shadow);
+    for (int i = 0; i < 60; ++i)
+        app.tickAiForTest();
+    EXPECT_LE (app.aiUsableReadsForTest() - base, 1) << "ticks must not decrypt the key store";
+    const auto afterTicks = app.aiUsableReadsForTest();
+    for (int i = 0; i < 60; ++i)
+        app.timerCallbackForTest();
+    EXPECT_EQ (app.aiUsableReadsForTest(), afterTicks) << "N more ticks: zero extra credential reads";
+    // an event that can change the answer does read
+    gui::CopilotSetupValues v;
+    v.provider = "openai_compatible"; v.model = "m1"; v.baseUrl = "http://localhost:8080/v1"; v.consent = true;
+    app.getCopilotSetupPanelForTest().onValuesChanged (v);
+    EXPECT_EQ (app.aiUsableReadsForTest(), afterTicks + 1);
+}
+
+TEST (LlmAct, TheProposalsTabIsSelectableInActWithNothingOrWithARefusedProposal)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    gui::CopilotPanel panel;
+    panel.setSize (620, 330);
+    panel.setActAvailability (true, std::nullopt);
+    panel.setAiMode (AiMode::Act);
+    auto& tabs = panel.getListTabsForTest();
+    // Empty: the proposals tab is dim BY DESIGN (L3b: it is enabled exactly when there is something on it). In Act,
+    // where proposals are applied the moment they pass, that is the normal look -- not a fault.
+    EXPECT_FALSE (tabs.getSegmentForTest (0).isEnabled());
+
+    ShownProposal sp;
+    sp.id = 1; sp.generation = 1;
+    sp.proposal.tool = Tool::Deepen; sp.proposal.nid = 1; sp.proposal.expectHz = 1000.0f; sp.proposal.targetDb = -12.0f;
+    sp.proposal.reason = AiProposal::Reason::RecurringAtFrequency;
+    sp.hz = 1000.0f;
+    AiSupervisor::ApplyVerdict verdict;
+    verdict.id = 1;
+    verdict.refusal = AiRefusal::NotchDeepenTooSoon;
+    panel.setProposals ({ sp }, { verdict });
+    EXPECT_EQ (panel.getProposalRowCountForTest(), 1);
+    EXPECT_TRUE (tabs.getSegmentForTest (0).isEnabled());
+    clickSegment (tabs.getSegmentForTest (1));
+    clickSegment (tabs.getSegmentForTest (0));
+    EXPECT_EQ (tabs.getSelectedIndex(), 0) << "the refused proposal and its reason can be looked at";
+    ASSERT_NE (panel.getApplyButtonForTest (0), nullptr);
+    EXPECT_FALSE (panel.getApplyButtonForTest (0)->isEnabled()) << "refused: APPLY is greyed";
 }
