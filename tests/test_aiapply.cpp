@@ -519,11 +519,11 @@ TEST (AiAction, RefusesTheThirdReleaseOfOneTurn)
 
 TEST (AiAction, RefusalAndDecisionNamesCoverEveryEnumerator)
 {
-    ASSERT_EQ ((int) AiRefusal::HoldAlreadyActive, 19);   // the LAST: extend the loop when adding one
+    ASSERT_EQ ((int) AiRefusal::NotchOffLimits, 25);       // the LAST (lane L3c): extend the loop when adding one
     ASSERT_EQ ((int) AiDecision::UndoRefused, 8);          // the LAST
     ASSERT_EQ ((int) Status::HoldAlreadyActive, 15);       // the LAST
     std::set<std::string> names;
-    for (int i = 0; i <= 19; ++i)
+    for (int i = 0; i <= 25; ++i)
         EXPECT_TRUE (names.insert (aiRefusalName ((AiRefusal) i)).second) << i;
     EXPECT_TRUE (names.count ("notch_releasing") && names.count ("hold_already_active"));
     std::set<std::string> decisions;

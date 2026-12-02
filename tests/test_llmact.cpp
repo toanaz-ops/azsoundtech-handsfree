@@ -1,0 +1,1626 @@
+// Lane L3c (docs/superpowers/specs/2026-11-09-ai-drive-design.md 2, 5.2-5.4, 8; decision D19):
+// the LLM applies its own VALIDATED proposals (mode TU LAI / AiMode::Act).
+//
+// Two layers. The first runs the real AiSupervisor against a real NotchController with a fake
+// launcher and ONE fake clock (the supervisor's clock is the controller's clock plus a constant, so
+// "the tap is live and the clock advances" is one timeline). The second runs MainComponent with a
+// scripted launcher for the gates that live in the app (key + consent, the inline confirmation, the
+// shipped network model). Headless, no real sleeps, never a window.
+
+#include <gtest/gtest.h>
+
+#include "app/AiAction.h"
+#include "app/AiApplyLedger.h"
+#include "app/AiSupervisor.h"
+#include "app/AppSettings.h"
+#include <az/host/HostSettings.h>
+#include "app/EmbeddedClassifier.h"
+#include "gui/CopilotPanel.h"
+#include "gui/DumbStatus.h"
+#include "app/MainComponent.h"
+#include "app/NotchController.h"
+#include "dsp/ClockSource.h"
+#include "dsp/LockFreeRingBuffer.h"
+#include "dsp/NotchCommand.h"
+
+#include <algorithm>
+#include <cmath>
+#include <deque>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <random>
+#include <regex>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace
+{
+using Tool   = AiProposal::Tool;
+using Ev     = NotchController::NotchEvent;
+
+constexpr double kTestPi  = 3.14159265358979323846;
+constexpr double kTestSr  = 48000.0;
+constexpr double kBlockMs = Detector::kHopSize / kTestSr * 1000.0;
+constexpr std::int64_t kSec = 1000;
+
+class FakeClock : public ClockSource
+{
+public:
+    double nowMs() const override { return ms_; }
+    void advance (double m) { ms_ += m; }
+private:
+    double ms_ = 1000.0;
+};
+
+class FakeLauncher : public AiLauncher
+{
+public:
+    std::vector<CopilotRequest> requests;
+    std::function<void (CopilotRunResult)> pending;
+    bool busy = false;
+    int cancels = 0;
+
+    bool start (CopilotRequest r, std::function<void (CopilotRunResult)> onDone) override
+    {
+        requests.push_back (std::move (r));
+        pending = std::move (onDone);
+        busy = true;
+        return true;
+    }
+    void cancel() override { ++cancels; busy = false; }   // pending is kept: a test may deliver LATE
+    [[nodiscard]] bool isBusy() const override { return busy; }
+    void deliver (CopilotRunResult r)
+    {
+        busy = false;
+        auto cb = pending;
+        ASSERT_TRUE (cb != nullptr);
+        cb (std::move (r));
+    }
+};
+
+CopilotRunResult okResult (const juce::String& stdoutText)
+{
+    CopilotRunResult r;
+    r.status = CopilotRunResult::Status::ok;
+    r.exitCode = 0;
+    r.stdoutText = stdoutText;
+    return r;
+}
+
+juce::String output (std::uint32_t generation, const juce::String& actions)
+{
+    return "{\"supervise\": true, \"generation\": " + juce::String ((int) generation)
+           + ", \"actions\": [" + actions + "], \"provider\": \"anthropic\", \"model\": \"m\","
+             " \"usage\": {\"input_tokens\": 100, \"output_tokens\": 20}}";
+}
+juce::String deepenJson (juce::int64 nid, double hz, double targetDb)
+{
+    return "{\"tool\": \"propose_deepen\", \"nid\": " + juce::String (nid) + ", \"expect_hz\": " + juce::String (hz, 3)
+           + ", \"target_db\": " + juce::String (targetDb, 3) + ", \"reason\": \"recurring_at_frequency\"}";
+}
+juce::String holdJson (juce::int64 nid, double hz, int seconds = 60)
+{
+    return "{\"tool\": \"propose_hold\", \"nid\": " + juce::String (nid) + ", \"expect_hz\": " + juce::String (hz, 3)
+           + ", \"hold_s\": " + juce::String (seconds) + ", \"reason\": \"show_in_progress\"}";
+}
+juce::String releaseJson (juce::int64 nid, double hz)
+{
+    return "{\"tool\": \"propose_release\", \"nid\": " + juce::String (nid) + ", \"expect_hz\": " + juce::String (hz, 3)
+           + ", \"reason\": \"judged_false\"}";
+}
+
+struct NoiseSource
+{
+    float amp = 0.01f;
+    std::mt19937 rng { 777u };
+    std::uniform_real_distribution<float> dist { -1.0f, 1.0f };
+    std::vector<float> hop()
+    {
+        std::vector<float> out ((std::size_t) Detector::kHopSize);
+        for (auto& v : out)
+            v = amp * dist (rng);
+        return out;
+    }
+};
+
+struct SineSource
+{
+    double freq = 1000.0;
+    double next = 0.0;
+    std::vector<float> hop()
+    {
+        std::vector<float> out ((std::size_t) Detector::kHopSize);
+        for (auto& v : out)
+        {
+            v = (float) std::sin (2.0 * kTestPi * freq * next / kTestSr);
+            next += 1.0;
+        }
+        return out;
+    }
+};
+
+// A supervisor wired to a real controller the way MainComponent wires it, on one timeline.
+struct ActRig
+{
+    std::vector<Ev> events;
+    LockFreeRingBuffer<float> tap { 8192 };
+    LockFreeRingBuffer<NotchCommand> commands { 512 };
+    FakeClock clock;
+    NotchController controller { tap, commands, clock };
+    NoiseSource noise;
+
+    FakeLauncher* launcher = nullptr;
+    std::unique_ptr<AiSupervisor> sup;
+    AiEngineMode engineMode = AiEngineMode::Auto;
+    bool measuring = false;
+    juce::File dir;
+    std::vector<juce::var> logs;
+    std::vector<AiDemotion> demotions;
+
+    static constexpr std::int64_t kOffset = 5'000'000;
+
+    explicit ActRig (AiMode mode = AiMode::Act)
+    {
+        controller.setEventSink ([this] (const Ev& e) { events.push_back (e); });
+        controller.setNotchDefaults (30.0, -24.0);   // the slider ceiling: -24
+        controller.setRingRiskOverrideForTest (std::make_pair (true, 0.0f));   // valid and calm
+
+        dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                  .getChildFile ("llmact-" + juce::String (juce::Random::getSystemRandom().nextInt64()));
+        dir.createDirectory();
+        dir.getChildFile ("session.jsonl").replaceWithText ("{}\n");
+
+        AiSupervisor::Environment env;
+        env.nowMs = [this] { return supNow(); };
+        env.wallMs = [this] { return supNow(); };
+        auto l = std::make_unique<FakeLauncher>();
+        launcher = l.get();
+        env.launcher = std::move (l);
+        env.readState = [this] { return state(); };
+        env.logSink = [this] (const juce::var& v) { logs.push_back (v); };
+        env.controllerFor = [this] (int slot) -> NotchController* { return slot == 0 ? &controller : nullptr; };
+        sup = std::make_unique<AiSupervisor> (std::move (env));
+        sup->skipStartupGapForTest();
+        sup->setSessionBudget (1'000'000);
+        sup->onModeDemoted = [this] (AiDemotion c) { demotions.push_back (c); };
+        sup->setRequestedMode (mode);
+        logs.clear();
+        sup->tick();   // sets the heartbeat baseline
+    }
+    ~ActRig()
+    {
+        sup.reset();
+        controller.setEventSink (nullptr);
+        dir.deleteRecursively();
+    }
+
+    // The supervisor's clock is the controller's plus a constant plus the JUMPS below. A jump moves only the
+    // supervisor's time: a 121 s hole in the detector's own live clock would let its quiet ladder clear every
+    // notch at once (which is the detector's business, not what these tests are about), while the limits under
+    // test are all measured on the supervisor's clock.
+    std::int64_t jumpMs_ = 0;
+    std::int64_t supNow() const { return (std::int64_t) clock.nowMs() + kOffset + jumpMs_; }
+
+    AiStateSnapshot state()
+    {
+        NotchController::SnapshotBuffer snap {};
+        controller.copySnapshot (snap);
+        AiStateSnapshot st;
+        st.engineMode = engineMode;
+        st.measuring = measuring;
+        st.configured = true;
+        st.sampleRate = 48000.0;
+        st.binHz = 48000.0 / 2048.0;
+        st.request.executable = juce::File ("C:/x/HandsFreeCopilot.exe");
+        st.request.sessionLog = dir.getChildFile ("session.jsonl");
+        st.request.provider = "anthropic";
+        st.request.model = "m";
+        AiStateSlot s;
+        s.slot = 0;
+        s.ringRisk = AiRingRisk::Low;
+        s.hasRingRiskScore = true;
+        s.ringRiskScore = 0.0f;
+        for (std::uint32_t i = 0; i < snap.notchCount; ++i)
+        {
+            const auto& n = snap.notches[i];
+            AiStateNotch a;
+            a.nid = n.nid; a.lane = n.channel; a.index = n.index;
+            a.hz = n.frequency; a.q = n.Q; a.depthDb = n.depthDB;
+            a.ceilingDb = n.origin == NotchController::Origin::Detector ? (float) controller.getNotchDepthDb() : n.deepestDb;
+            a.origin = n.origin; a.placedBy = n.placedBy; a.lastChangedBy = n.lastChangedBy;
+            a.held = n.aiHeld; a.supervisorRelease = n.supervisorRelease;
+            s.notches.push_back (a);
+        }
+        st.slots.push_back (s);
+        return st;
+    }
+
+    void pump (const std::vector<float>& hop)
+    {
+        tap.write (hop.data(), hop.size());
+        clock.advance (kBlockMs);
+        controller.runOnce();
+    }
+    void pumpQuiet (int blocks = 1)
+    {
+        for (int i = 0; i < blocks; ++i)
+            pump (noise.hop());
+    }
+    /** Jump the shared clock (no audio): an exact way to hit a boundary. */
+    void skip (double ms) { jumpMs_ += (std::int64_t) ms; }
+    void skipTo (std::int64_t supTarget)
+    {
+        ASSERT_GE (supTarget, supNow());
+        jumpMs_ += supTarget - supNow();
+    }
+    void alignClock() { clock.advance (std::ceil (clock.nowMs()) - clock.nowMs()); }
+
+    std::uint32_t place (int index, double hz, double depth,
+                         NotchController::Origin origin = NotchController::Origin::Detector)
+    {
+        EXPECT_TRUE (controller.setNotch (0, index, hz, 30.0, depth, origin));
+        pumpQuiet();
+        return nidAt (0, index);
+    }
+    std::uint32_t nidAt (int lane, int index)
+    {
+        NotchController::SnapshotBuffer snap {};
+        controller.copySnapshot (snap);
+        for (std::uint32_t i = 0; i < snap.notchCount; ++i)
+            if (snap.notches[i].channel == lane && snap.notches[i].index == index)
+                return snap.notches[i].nid;
+        return 0;
+    }
+    std::vector<NotchCommand> drain()
+    {
+        std::vector<NotchCommand> out;
+        NotchCommand c {};
+        while (commands.read (&c, 1) == 1)
+            out.push_back (c);
+        return out;
+    }
+    double depth (int index) { return controller.depthDbForTest (0, index); }
+
+    // --- the supervisor's own book, for the door-level tests ---------------------------------------------
+    std::uint32_t nextId = 1;
+    std::uint32_t show (const AiProposal& p, std::uint32_t generation)
+    {
+        ShownProposal sp;
+        sp.id = nextId++;
+        sp.generation = generation;
+        sp.proposal = p;
+        sp.slot = 0;
+        sp.hz = p.expectHz;
+        sp.receivedMs = supNow();
+        sp.epoch = sup->epoch();
+        auto book = sup->proposals();   // what is on the book now (applied ones have left it)
+        book.push_back (sp);
+        sup->setAiProposalsForTest (book);
+        return sp.id;
+    }
+    static AiProposal deepenP (std::uint32_t nid, double hz, double target)
+    {
+        AiProposal p;
+        p.tool = Tool::Deepen; p.nid = nid; p.expectHz = (float) hz; p.targetDb = (float) target;
+        p.reason = AiProposal::Reason::RecurringAtFrequency;
+        return p;
+    }
+    static AiProposal holdP (std::uint32_t nid, double hz, int seconds = 60)
+    {
+        AiProposal p;
+        p.tool = Tool::Hold; p.nid = nid; p.expectHz = (float) hz; p.holdSeconds = seconds;
+        p.reason = AiProposal::Reason::ShowInProgress;
+        return p;
+    }
+    static AiProposal releaseP (std::uint32_t nid, double hz)
+    {
+        AiProposal p;
+        p.tool = Tool::Release; p.nid = nid; p.expectHz = (float) hz;
+        p.reason = AiProposal::Reason::JudgedFalse;
+        return p;
+    }
+    /** The one legal deepen target of a notch right now (the validator's own function). */
+    double rungFor (int index)
+    {
+        const auto next = aiNextRungDb (depth (index), controller.ceilingDbForTest (0, index));
+        return next ? *next : 0.0;
+    }
+    AiApplyLedger::ApplyOutcome autonomous (std::uint32_t id) { return sup->applyShownProposal (id, AiApplySource::Autonomous); }
+    AiApplyLedger::ApplyOutcome click (std::uint32_t id) { return sup->applyShownProposal (id, AiApplySource::HumanClick); }
+
+    // --- a real supervise turn through the launcher -------------------------------------------------------
+    /** Waits `gapMs`, asks for a manual call, ticks (the call starts) and delivers `actions` as the result. */
+    std::uint32_t turn (const juce::String& actions, double gapMs = 121 * kSec)
+    {
+        const auto before = launcher->requests.size();
+        skip (gapMs);
+        pumpQuiet();
+        sup->requestManualCall();
+        sup->tick();
+        EXPECT_EQ (launcher->requests.size(), before + 1) << "the call did not start";
+        if (launcher->requests.size() != before + 1)
+            return 0;
+        const auto gen = sup->generation();
+        launcher->deliver (okResult (output (gen, actions)));
+        return gen;
+    }
+    /** Starts a call and leaves it in flight. */
+    std::uint32_t startCall (double gapMs = 121 * kSec)
+    {
+        const auto before = launcher->requests.size();
+        skip (gapMs);
+        pumpQuiet();
+        sup->requestManualCall();
+        sup->tick();
+        EXPECT_EQ (launcher->requests.size(), before + 1);
+        return sup->generation();
+    }
+
+    std::vector<juce::var> events_of (const juce::String& ev) const
+    {
+        std::vector<juce::var> out;
+        for (const auto& v : logs)
+            if (v["ev"].toString() == ev)
+                out.push_back (v);
+        return out;
+    }
+    /** The `ai_decision` lines with this decision (and, when given, this refusal / source). */
+    int decisions (const juce::String& decision, const juce::String& refusal = {}, const juce::String& source = {}) const
+    {
+        int n = 0;
+        for (const auto& v : logs)
+            if (v["ev"].toString() == "ai_decision" && v["decision"].toString() == decision
+                && (refusal.isEmpty() || v["refusal"].toString() == refusal)
+                && (source.isEmpty() || v["source"].toString() == source))
+                ++n;
+        return n;
+    }
+    int callStatus (const juce::String& status) const
+    {
+        int n = 0;
+        for (const auto& v : events_of ("ai_call"))
+            if (v["status"].toString() == status)
+                ++n;
+        return n;
+    }
+    juce::var lastStateFile() const { return juce::JSON::parse (launcher->requests.back().statePath); }
+    int autonomousEntries() const
+    {
+        int n = 0;
+        for (const auto& e : sup->aiLedger())
+            if (e.source == AiApplySource::Autonomous)
+                ++n;
+        return n;
+    }
+};
+
+void eightNotches (ActRig& r)
+{
+    const double hz[] = { 500.0, 1000.0, 1500.0, 2000.0, 2500.0, 3000.0, 3500.0, 4000.0 };
+    for (int i = 0; i < 8; ++i)
+        r.place (i, hz[i], -6.0);
+    r.alignClock();
+}
+constexpr double kHz[] = { 500.0, 1000.0, 1500.0, 2000.0, 2500.0, 3000.0, 3500.0, 4000.0 };
+} // namespace
+
+// ===========================================================================
+// 1. Only the effective Act applies by itself.
+// ===========================================================================
+
+TEST (LlmAct, AppliesOnlyWhenEffectiveAct)
+{
+    // Off and Shadow: there is no supervise call at all, so there is nothing to apply.
+    for (const auto mode : { AiMode::Off, AiMode::Shadow })
+    {
+        ActRig r (mode);
+        const auto nid = r.place (0, 1000.0, -6.0);
+        (void) nid;
+        r.skip (130 * kSec);
+        r.sup->requestManualCall();
+        r.sup->tick();
+        EXPECT_TRUE (r.launcher->requests.empty()) << (int) mode;
+        EXPECT_TRUE (r.sup->aiLedger().empty());
+    }
+
+    // Suggest: the turn is shown and NOTHING moves (the L3b behaviour, bit for bit).
+    {
+        ActRig r (AiMode::Suggest);
+        const auto nid = r.place (0, 1000.0, -6.0);
+        (void) r.drain();
+        const auto rung = r.rungFor (0);
+        r.turn (deepenJson (nid, 1000.0, rung));
+        EXPECT_EQ (r.sup->proposals().size(), 1u) << "a suggestion on the book";
+        EXPECT_TRUE (r.sup->aiLedger().empty());
+        EXPECT_DOUBLE_EQ (r.depth (0), -6.0);
+        r.pumpQuiet (3);
+        EXPECT_TRUE (r.drain().empty()) << "Suggest emitted a command";
+        EXPECT_EQ (r.decisions ("applied"), 0);
+        EXPECT_EQ (r.decisions ("refused"), 0) << "Suggest does not even try the autonomous door";
+    }
+
+    // Act: the same turn applies, through the same door, and the entry says who did it.
+    {
+        ActRig r (AiMode::Act);
+        const auto nid = r.place (0, 1000.0, -6.0);
+        (void) r.drain();
+        const auto rung = r.rungFor (0);
+        EXPECT_LT (rung, -6.0);
+        r.turn (deepenJson (nid, 1000.0, rung));
+        ASSERT_EQ (r.sup->aiLedger().size(), 1u);
+        const auto& e = r.sup->aiLedger()[0];
+        EXPECT_EQ (e.source, AiApplySource::Autonomous);
+        EXPECT_EQ (e.state, AiEntryState::Applied) << "and it is undoable";
+        EXPECT_DOUBLE_EQ (e.fromDb, -6.0);
+        EXPECT_DOUBLE_EQ (e.toDb, rung);
+        EXPECT_TRUE (r.sup->proposals().empty()) << "an applied proposal leaves the book";
+        r.pumpQuiet (3);
+        EXPECT_DOUBLE_EQ (r.depth (0), rung);
+        EXPECT_EQ (r.decisions ("applied", {}, "autonomous"), 1);
+        EXPECT_EQ (r.decisions ("applied", {}, "human_click"), 0);
+        // The notch is the AI's in the log's own words.
+        EXPECT_EQ (r.sup->aiLedger()[0].proposal.tool, Tool::Deepen);
+    }
+}
+
+TEST (LlmAct, AProposalThatFailsValidationIsShownNotQueued)
+{
+    ActRig r;
+    const auto nid = r.place (0, 1000.0, -6.0);
+    // A hold with the wrong frequency never validates; a deepen to a rung that is not the next one never shows.
+    r.turn (holdJson (nid, 1234.0) + "," + deepenJson (nid, 1000.0, -18.0));
+    EXPECT_TRUE (r.sup->aiLedger().empty());
+    EXPECT_TRUE (r.sup->proposals().empty()) << "validateProposal refused both: nothing on the book";
+    EXPECT_DOUBLE_EQ (r.depth (0), -6.0);
+
+    // A proposal that validates for SHOWING but not for AUTONOMOUS apply stays on the book as a suggestion, once.
+    r.place (1, 2000.0, -6.0);
+    const auto nid1 = r.nidAt (0, 1);
+    const auto nid0 = r.nidAt (0, 0);
+    const auto gen = r.turn (holdJson (nid0, 1000.0) + "," + deepenJson (nid0, 1000.0, r.rungFor (0)) + ","
+                             + deepenJson (nid1, 2000.0, r.rungFor (1)));
+    EXPECT_EQ (r.autonomousEntries(), 2) << "the hold on notch 0 and the deepen of notch 1";
+    ASSERT_EQ (r.sup->proposals().size(), 1u) << "the deepen of notch 0 (a second action on it) is a plain suggestion";
+    EXPECT_EQ (r.sup->proposals()[0].proposal.tool, Tool::Deepen);
+    EXPECT_EQ (r.sup->proposals()[0].generation, gen);
+    EXPECT_EQ (r.decisions ("refused", "notch_acted_this_turn", "autonomous"), 1);
+    // Later ticks never retry it: the same refusal is not logged again and nothing is applied.
+    for (int i = 0; i < 5; ++i)
+    {
+        r.skip (1000.0);
+        r.sup->tick();
+    }
+    EXPECT_EQ (r.autonomousEntries(), 2);
+    EXPECT_EQ (r.decisions ("refused", "notch_acted_this_turn", "autonomous"), 1);
+}
+
+// ===========================================================================
+// 2. A frozen engine cancels the turn and takes Act away.
+// ===========================================================================
+
+TEST (LlmAct, BypassCancelsInFlight)
+{
+    for (const auto frozen : { 0, 1, 2 })   // 0 = BYPASS, 1 = SOUNDCHECK, 2 = lane M measuring
+    {
+        ActRig r;
+        const auto nid = r.place (0, 1000.0, -6.0);
+        const auto rung = r.rungFor (0);
+        const auto gen = r.startCall();
+        ASSERT_TRUE (r.launcher->isBusy());
+
+        r.engineMode = frozen == 0 ? AiEngineMode::Bypass : frozen == 1 ? AiEngineMode::Soundcheck : AiEngineMode::Auto;
+        r.measuring = frozen == 2;
+        r.skip (1000.0);
+        r.sup->tick();   // the state-based backstop: no event call was made
+
+        EXPECT_GE (r.launcher->cancels, 1) << "the call in flight is cancelled";
+        EXPECT_EQ (r.callStatus ("cancelled"), 1);
+        EXPECT_EQ (r.sup->requestedMode(), AiMode::Suggest) << "the switch moves: Act is over for this session";
+        EXPECT_TRUE (r.sup->actLocked());
+        ASSERT_EQ (r.demotions.size(), 1u);
+        EXPECT_EQ (r.demotions[0], AiDemotion::EngineOrMeasuring);
+        const auto modes = r.events_of ("ai_mode");
+        ASSERT_EQ (modes.size(), 1u);
+        EXPECT_EQ (modes[0]["from"].toString(), "act");
+        EXPECT_EQ (modes[0]["to"].toString(), "suggest");
+        EXPECT_EQ (modes[0]["cause"].toString(), "engine_or_measuring");
+
+        // The late answer is dropped: nothing is applied, nothing is even shown.
+        r.engineMode = AiEngineMode::Auto;
+        r.measuring = false;
+        r.launcher->deliver (okResult (output (gen, deepenJson (nid, 1000.0, rung))));
+        EXPECT_TRUE (r.sup->aiLedger().empty());
+        EXPECT_TRUE (r.sup->proposals().empty());
+        EXPECT_DOUBLE_EQ (r.depth (0), -6.0);
+        EXPECT_EQ (r.callStatus ("stale"), 1);
+    }
+}
+
+TEST (LlmAct, TheResultItselfIsCheckedAgainstAFrozenEngine)
+{
+    // No tick between the freeze and the answer (soundcheckConfirmPending_ sets `measuring` with no event call):
+    // the answer is dropped and Act ends, instead of being validated against a world that has stopped.
+    ActRig r;
+    const auto nid = r.place (0, 1000.0, -6.0);
+    const auto rung = r.rungFor (0);
+    const auto gen = r.startCall();
+    r.measuring = true;
+    r.launcher->deliver (okResult (output (gen, deepenJson (nid, 1000.0, rung))));
+    EXPECT_TRUE (r.sup->aiLedger().empty());
+    EXPECT_TRUE (r.sup->proposals().empty());
+    EXPECT_DOUBLE_EQ (r.depth (0), -6.0);
+    EXPECT_EQ (r.sup->requestedMode(), AiMode::Suggest);
+    ASSERT_EQ (r.demotions.size(), 1u);
+    EXPECT_EQ (r.demotions[0], AiDemotion::EngineOrMeasuring);
+}
+
+// ===========================================================================
+// 3. Stale generation.
+// ===========================================================================
+
+TEST (LlmAct, StaleGenerationDropped)
+{
+    // An event that does not end Act (invalidate()): the answer of the old call is dropped.
+    {
+        ActRig r;
+        const auto nid = r.place (0, 1000.0, -6.0);
+        const auto rung = r.rungFor (0);
+        const auto gen = r.startCall();
+        r.sup->invalidate();
+        r.launcher->deliver (okResult (output (gen, deepenJson (nid, 1000.0, rung))));
+        EXPECT_TRUE (r.sup->aiLedger().empty());
+        EXPECT_TRUE (r.sup->proposals().empty());
+        EXPECT_DOUBLE_EQ (r.depth (0), -6.0);
+        EXPECT_EQ (r.callStatus ("stale"), 1);
+        EXPECT_EQ (r.sup->requestedMode(), AiMode::Act) << "invalidate() alone is not a breaker";
+    }
+    // A device restart / preset load / CLEAR ALL: dropped AND Act ends for the session.
+    {
+        ActRig r;
+        const auto nid = r.place (0, 1000.0, -6.0);
+        const auto rung = r.rungFor (0);
+        const auto gen = r.startCall();
+        r.sup->noteWorldEvent (AiDemotion::WorldChanged);
+        r.launcher->deliver (okResult (output (gen, deepenJson (nid, 1000.0, rung))));
+        EXPECT_TRUE (r.sup->aiLedger().empty());
+        EXPECT_DOUBLE_EQ (r.depth (0), -6.0);
+        EXPECT_EQ (r.sup->requestedMode(), AiMode::Suggest);
+        ASSERT_EQ (r.demotions.size(), 1u);
+        EXPECT_EQ (r.demotions[0], AiDemotion::WorldChanged);
+    }
+    // A proposal accepted before the event cannot be applied after it (the epoch moved).
+    {
+        ActRig r;
+        const auto nid = r.place (0, 1000.0, -6.0);
+        const auto id = r.show (ActRig::deepenP (nid, 1000.0, r.rungFor (0)), 1);
+        r.sup->invalidate();
+        const auto out = r.autonomous (id);
+        EXPECT_FALSE (out.applied);
+        EXPECT_EQ (out.refusal, AiRefusal::StaleGeneration);
+    }
+}
+
+// ===========================================================================
+// 4. One action per notch per turn.
+// ===========================================================================
+
+TEST (LlmAct, OneActionPerNotchPerTurn)
+{
+    for (const bool holdFirst : { true, false })
+    {
+        ActRig r;
+        const auto nid = r.place (0, 1000.0, -6.0);
+        const auto rung = r.rungFor (0);
+        const auto hold = holdJson (nid, 1000.0);
+        const auto deepen = deepenJson (nid, 1000.0, rung);
+        r.turn (holdFirst ? hold + "," + deepen : deepen + "," + hold);
+        ASSERT_EQ (r.autonomousEntries(), 1) << holdFirst;
+        EXPECT_EQ (r.sup->aiLedger()[0].proposal.tool, holdFirst ? Tool::Hold : Tool::Deepen);
+        EXPECT_EQ (r.decisions ("refused", "notch_acted_this_turn", "autonomous"), 1);
+        r.pumpQuiet (3);
+        EXPECT_DOUBLE_EQ (r.depth (0), holdFirst ? -6.0 : rung);
+        EXPECT_EQ (r.sup->proposals().size(), 1u) << "the second action is a plain suggestion";
+    }
+}
+
+// ===========================================================================
+// 5. Rate limits, each at its boundary. (Door level: applyShownProposal with the Autonomous source.)
+// ===========================================================================
+
+TEST (LlmAct, RateLimits)
+{
+    // --- per turn: at most 2 deepens ----------------------------------------------------------------------
+    {
+        ActRig r;
+        eightNotches (r);
+        const auto n0 = r.nidAt (0, 0), n1 = r.nidAt (0, 1), n2 = r.nidAt (0, 2);
+        const auto a = r.show (ActRig::deepenP (n0, kHz[0], r.rungFor (0)), 7);
+        const auto b = r.show (ActRig::deepenP (n1, kHz[1], r.rungFor (1)), 7);
+        const auto c = r.show (ActRig::deepenP (n2, kHz[2], r.rungFor (2)), 7);
+        EXPECT_TRUE (r.autonomous (a).applied);
+        EXPECT_TRUE (r.autonomous (b).applied);
+        const auto third = r.autonomous (c);
+        EXPECT_FALSE (third.applied);
+        EXPECT_EQ (third.refusal, AiRefusal::TooManyDeepensInTurn);
+        // The limit binds the AI, never the person: a click on the very same proposal goes through.
+        EXPECT_TRUE (r.click (c).applied);
+        // A new turn starts at zero.
+        r.pumpQuiet (3);
+        const auto n3 = r.nidAt (0, 3);
+        const auto d = r.show (ActRig::deepenP (n3, kHz[3], r.rungFor (3)), 8);
+        EXPECT_TRUE (r.autonomous (d).applied);
+    }
+    // --- per turn: at most 2 holds ---------------------------------------------------------------------------
+    {
+        ActRig r;
+        eightNotches (r);
+        const auto a = r.show (ActRig::holdP (r.nidAt (0, 0), kHz[0]), 7);
+        const auto b = r.show (ActRig::holdP (r.nidAt (0, 1), kHz[1]), 7);
+        const auto c = r.show (ActRig::holdP (r.nidAt (0, 2), kHz[2]), 7);
+        EXPECT_TRUE (r.autonomous (a).applied);
+        EXPECT_TRUE (r.autonomous (b).applied);
+        EXPECT_EQ (r.autonomous (c).refusal, AiRefusal::TooManyHoldsInTurn);
+    }
+    // --- per turn: releases stay at <= 2, and the 120 s app-wide gap (unchanged) means the second is refused first
+    {
+        ActRig r;
+        eightNotches (r);
+        const auto a = r.show (ActRig::releaseP (r.nidAt (0, 0), kHz[0]), 7);
+        const auto b = r.show (ActRig::releaseP (r.nidAt (0, 1), kHz[1]), 7);
+        EXPECT_TRUE (r.autonomous (a).applied);
+        const auto second = r.autonomous (b);
+        EXPECT_FALSE (second.applied);
+        EXPECT_TRUE (second.refusal == AiRefusal::ReleaseRunning || second.refusal == AiRefusal::ReleaseTooSoon)
+            << "one running release per slot, >= 120 s between releases: unchanged";
+        static_assert (kAiMaxReleasesPerTurn == 2, "the existing per-turn release cap stays");
+    }
+    // --- rolling: 6 autonomous actions per 10 minutes, app-wide, undone ones included -----------------------
+    {
+        ActRig r;
+        eightNotches (r);
+        std::int64_t firstPairAt = 0;
+        for (int turnNo = 0; turnNo < 3; ++turnNo)   // 3 turns x 2 holds
+        {
+            const auto gen = (std::uint32_t) (20 + turnNo);
+            const auto a = r.show (ActRig::holdP (r.nidAt (0, 2 * turnNo), kHz[2 * turnNo]), gen);
+            const auto b = r.show (ActRig::holdP (r.nidAt (0, 2 * turnNo + 1), kHz[2 * turnNo + 1]), gen);
+            if (turnNo == 0)
+                firstPairAt = r.supNow();
+            EXPECT_TRUE (r.autonomous (a).applied) << turnNo;
+            EXPECT_TRUE (r.autonomous (b).applied) << turnNo;
+            r.skip (100 * kSec);
+        }
+        EXPECT_EQ (r.autonomousEntries(), 6);
+        // Take one back: an undone action still counts toward the window.
+        const auto e0 = r.sup->aiLedger()[0].id;
+        EXPECT_TRUE (r.sup->undoAiEntry (e0).undone);
+
+        // A seventh action, on a notch the AI has not touched: over the limit.
+        const auto seventh = r.show (ActRig::holdP (r.nidAt (0, 6), kHz[6]), 30);
+        const auto refused = r.autonomous (seventh);
+        EXPECT_FALSE (refused.applied);
+        EXPECT_EQ (refused.refusal, AiRefusal::RollingLimitReached);
+        // Boundary: the first PAIR was applied at firstPairAt; its entries stop counting at exactly +600 s.
+        r.skipTo (firstPairAt + kAiAutonomousWindowMs - 1);
+        EXPECT_EQ (r.autonomous (seventh).refusal, AiRefusal::RollingLimitReached) << "1 ms before the window closes";
+        r.skipTo (firstPairAt + kAiAutonomousWindowMs);
+        EXPECT_FALSE (r.autonomous (seventh).refusal.has_value()) << "at the boundary the oldest two have left the window";
+    }
+    // --- per notch: one autonomous deepen per 5 minutes -----------------------------------------------------
+    {
+        ActRig r;
+        eightNotches (r);
+        const auto n0 = r.nidAt (0, 0);
+        const auto first = r.show (ActRig::deepenP (n0, kHz[0], r.rungFor (0)), 40);
+        EXPECT_TRUE (r.autonomous (first).applied);
+        const auto t0 = r.supNow();
+        r.pumpQuiet (2);   // publish the new depth
+        const auto second = r.show (ActRig::deepenP (n0, kHz[0], r.rungFor (0)), 41);
+        r.skipTo (t0 + kAiDeepenGapPerNotchMs - 1);
+        EXPECT_EQ (r.autonomous (second).refusal, AiRefusal::NotchDeepenTooSoon) << "1 ms inside 5 minutes";
+        r.skipTo (t0 + kAiDeepenGapPerNotchMs);
+        EXPECT_TRUE (r.autonomous (second).applied) << "at exactly 5 minutes the notch may be deepened again";
+    }
+}
+
+TEST (LlmAct, TheLimitsTheModelIsToldAreTheLimitsTheValidatorEnforces)
+{
+    // "A rule C++ enforces must be shown to the model": the state file carries the SAME constants.
+    ActRig r;
+    eightNotches (r);
+    r.turn ("");   // no actions: just the state file of an Act-mode call
+    const auto doc = r.lastStateFile();
+    EXPECT_EQ (doc["ai_mode"].toString(), "act");
+    const auto lim = doc["limits"];
+    ASSERT_TRUE (lim.isObject());
+    EXPECT_EQ ((int) lim["max_deepens_per_turn"], kAiMaxDeepensPerTurn);
+    EXPECT_EQ ((int) lim["max_holds_per_turn"], kAiMaxHoldsPerTurn);
+    EXPECT_EQ ((int) lim["max_releases_per_turn"], kAiMaxReleasesPerTurn);
+    EXPECT_EQ ((int) lim["max_actions_per_notch_per_turn"], kAiMaxActionsPerNotchPerTurn);
+    EXPECT_EQ ((int) lim["max_applied_per_window"], kAiMaxAutonomousPerWindow);
+    EXPECT_EQ ((juce::int64) (int) lim["window_s"] * 1000, kAiAutonomousWindowMs);
+    EXPECT_EQ ((juce::int64) (int) lim["deepen_gap_s"] * 1000, kAiDeepenGapPerNotchMs);
+    EXPECT_EQ ((juce::int64) (int) lim["undo_off_limits_s"] * 1000, kAiUndoOffLimitsMs);
+    EXPECT_EQ ((juce::int64) (int) lim["min_release_gap_s"] * 1000, kAiMinReleaseGapMs);
+    EXPECT_EQ ((int) lim["applied_in_window"], 0);
+    for (const auto& n : *(*doc["slots"].getArray())[0]["notches"].getArray())
+    {
+        EXPECT_EQ ((int) n["deepen_locked_s"], 0);
+        EXPECT_EQ ((int) n["off_limits_s"], 0);
+    }
+
+    // After an autonomous deepen the file says so (applied_in_window, and that notch's deepen lock).
+    const auto n0 = r.nidAt (0, 0);
+    r.turn (deepenJson (n0, kHz[0], r.rungFor (0)));
+    r.turn ("", 121 * kSec);
+    const auto doc2 = r.lastStateFile();
+    EXPECT_EQ ((int) doc2["limits"]["applied_in_window"], 1);
+    const auto& notches = *(*doc2["slots"].getArray())[0]["notches"].getArray();
+    bool sawLock = false;
+    for (const auto& n : notches)
+        if ((juce::int64) n["nid"] == (juce::int64) n0)
+        {
+            sawLock = true;
+            EXPECT_GT ((int) n["deepen_locked_s"], 0);
+            EXPECT_LE ((int) n["deepen_locked_s"], (int) (kAiDeepenGapPerNotchMs / 1000));
+        }
+    EXPECT_TRUE (sawLock);
+
+    // And in Suggest the file is the L3b file: no limits, no per-notch lock fields.
+    ActRig s (AiMode::Suggest);
+    eightNotches (s);
+    s.turn ("");
+    const auto sdoc = s.lastStateFile();
+    EXPECT_EQ (sdoc["ai_mode"].toString(), "suggest");
+    EXPECT_TRUE (sdoc["limits"].isVoid());
+    EXPECT_FALSE ((*(*sdoc["slots"].getArray())[0]["notches"].getArray())[0].getDynamicObject()->hasProperty ("off_limits_s"));
+}
+
+// ===========================================================================
+// 6. A human undo of an autonomous action puts the notch off-limits.
+// ===========================================================================
+
+TEST (LlmAct, HumanUndoBlocksTheNotch)
+{
+    ActRig r;
+    eightNotches (r);
+    const auto n0 = r.nidAt (0, 0);
+    const auto n1 = r.nidAt (0, 1);
+    r.turn (deepenJson (n0, kHz[0], r.rungFor (0)));
+    ASSERT_EQ (r.autonomousEntries(), 1);
+    const auto t0 = r.sup->aiLedger()[0].appliedMs;
+    r.pumpQuiet (2);
+    r.skip (10 * kSec);
+    const auto undo = r.sup->undoAiEntry (r.sup->aiLedger()[0].id);
+    ASSERT_TRUE (undo.undone);
+    const auto undoneAt = r.supNow();
+    r.pumpQuiet (2);
+    EXPECT_DOUBLE_EQ (r.depth (0), -6.0);
+
+    // The notch is off-limits for 10 minutes: refused with its own reason, ahead of the 5-minute deepen gap.
+    r.skipTo (t0 + kAiDeepenGapPerNotchMs + 60 * kSec);   // the 5-minute gap is long over; the 10 minutes are not
+    const auto again = r.show (ActRig::deepenP (n0, kHz[0], r.rungFor (0)), 50);
+    EXPECT_EQ (r.autonomous (again).refusal, AiRefusal::NotchOffLimits);
+    const auto holdAgain = r.show (ActRig::holdP (n0, kHz[0]), 51);
+    EXPECT_EQ (r.autonomous (holdAgain).refusal, AiRefusal::NotchOffLimits) << "any autonomous action, not only a deepen";
+    // Another notch is untouched by it.
+    const auto other = r.show (ActRig::holdP (n1, kHz[1]), 52);
+    EXPECT_TRUE (r.autonomous (other).applied);
+    // The model is told (state file of the next call).
+    r.turn ("", 121 * kSec);
+    bool told = false;
+    const auto stateDoc = r.lastStateFile();   // keep the parsed tree alive while its arrays are walked
+    for (const auto& n : *(*stateDoc["slots"].getArray())[0]["notches"].getArray())
+        if ((juce::int64) n["nid"] == (juce::int64) n0)
+            told = told || (int) n["off_limits_s"] > 0;
+    EXPECT_TRUE (told);
+
+    // The boundary: 1 ms before the 10 minutes are up, still refused; at exactly 10 minutes it may act again.
+    r.skipTo (undoneAt + kAiUndoOffLimitsMs - 1);
+    EXPECT_EQ (r.autonomous (again).refusal, AiRefusal::NotchOffLimits);
+    r.skipTo (undoneAt + kAiUndoOffLimitsMs);
+    const auto res = r.autonomous (again);
+    EXPECT_FALSE (res.refusal.has_value()) << "off-limits ended";
+    EXPECT_TRUE (res.applied);
+}
+
+// ===========================================================================
+// 7. Circuit breakers: each demotes Act to Suggest for the rest of the session, with a log line.
+// ===========================================================================
+
+namespace
+{
+void expectDemoted (ActRig& r, AiDemotion cause, const char* causeName)
+{
+    EXPECT_EQ (r.sup->requestedMode(), AiMode::Suggest);
+    EXPECT_EQ (r.sup->effectiveLlmMode(), AiMode::Suggest);
+    EXPECT_TRUE (r.sup->actLocked());
+    ASSERT_TRUE (r.sup->lastDemotion().has_value());
+    EXPECT_EQ (*r.sup->lastDemotion(), cause);
+    ASSERT_EQ (r.demotions.size(), 1u);
+    EXPECT_EQ (r.demotions[0], cause);
+    const auto modes = r.events_of ("ai_mode");
+    ASSERT_EQ (modes.size(), 1u);
+    EXPECT_EQ (modes[0]["from"].toString(), "act");
+    EXPECT_EQ (modes[0]["to"].toString(), "suggest");
+    EXPECT_EQ (modes[0]["cause"].toString(), causeName);
+    EXPECT_EQ (modes[0]["mode"].toString(), "suggest");
+    EXPECT_EQ (modes[0]["effective_llm"].toString(), "suggest");
+    // The session is locked: Act cannot be selected again, whoever asks.
+    r.sup->setRequestedMode (AiMode::Act);
+    EXPECT_EQ (r.sup->requestedMode(), AiMode::Suggest);
+}
+} // namespace
+
+TEST (LlmAct, CircuitBreakerDemotesOnThreeConsecutiveFailedTurns)
+{
+    ActRig r;
+    r.place (0, 1000.0, -6.0);
+    CopilotRunResult bad;
+    bad.status = CopilotRunResult::Status::sidecarMissing;
+    for (int i = 0; i < 3; ++i)
+    {
+        EXPECT_EQ (r.sup->requestedMode(), AiMode::Act) << "still driving before failure " << i;
+        const auto before = r.launcher->requests.size();
+        // An AUTOMATIC call (recurring_bin): the manual retry never counts toward the pause.
+        for (int k = 0; k < 3; ++k)
+            r.sup->notePlacement (0, 0, 1000.0, r.supNow());
+        r.skip (121 * kSec);
+        r.pumpQuiet();
+        r.sup->tick();
+        ASSERT_EQ (r.launcher->requests.size(), before + 1) << i;
+        r.launcher->deliver (bad);
+    }
+    expectDemoted (r, AiDemotion::ConsecutiveFailures, "consecutive_failures");
+    EXPECT_EQ (r.sup->status().kind, AiSupervisor::StatusKind::Paused) << "the L3a pause is NOT lifted by the demotion";
+}
+
+TEST (LlmAct, CircuitBreakerDemotesOnThreeHumanUndosInTenMinutes)
+{
+    ActRig r;
+    eightNotches (r);
+    // Three autonomous deepens (two turns), then the operator takes each back.
+    std::vector<std::uint32_t> entries;
+    for (int i = 0; i < 3; ++i)
+    {
+        const auto id = r.show (ActRig::deepenP (r.nidAt (0, i), kHz[i], r.rungFor (i)), (std::uint32_t) (60 + i / 2));
+        const auto out = r.autonomous (id);
+        ASSERT_TRUE (out.applied) << i;
+        entries.push_back (out.entryId);
+    }
+    EXPECT_TRUE (r.sup->undoAiEntry (entries[0]).undone);
+    r.skip (60 * kSec);
+    EXPECT_TRUE (r.sup->undoAiEntry (entries[1]).undone);
+    EXPECT_EQ (r.sup->requestedMode(), AiMode::Act) << "two undos are an operator tidying up";
+    r.skip (60 * kSec);
+    EXPECT_TRUE (r.sup->undoAiEntry (entries[2]).undone);
+    expectDemoted (r, AiDemotion::HumanUndos, "human_undos");
+}
+
+TEST (LlmAct, TheUndoBreakerCountsOnlyTheLastTenMinutesAndOnlyAutonomousEntries)
+{
+    ActRig r;
+    eightNotches (r);
+    // Undos spaced 301 s apart: the first has left the 10-minute window when the third happens.
+    std::vector<std::uint32_t> entries;
+    for (int i = 0; i < 3; ++i)
+    {
+        const auto out = r.autonomous (r.show (ActRig::deepenP (r.nidAt (0, i), kHz[i], r.rungFor (i)), (std::uint32_t) (70 + i)));
+        ASSERT_TRUE (out.applied) << i;
+        entries.push_back (out.entryId);
+    }
+    for (int i = 0; i < 3; ++i)
+    {
+        EXPECT_TRUE (r.sup->undoAiEntry (entries[(std::size_t) i]).undone);
+        r.skip (301 * kSec);
+    }
+    EXPECT_EQ (r.sup->requestedMode(), AiMode::Act) << "3 undos over 10 minutes are not a rejection";
+
+    // A human-APPLIED entry taken back does not count at all.
+    for (int i = 3; i < 6; ++i)
+    {
+        const auto id = r.show (ActRig::holdP (r.nidAt (0, i), kHz[i]), (std::uint32_t) (80 + i));
+        const auto out = r.click (id);
+        ASSERT_TRUE (out.applied) << i;
+        EXPECT_EQ (r.sup->aiLedger().back().source, AiApplySource::HumanClick);
+        EXPECT_TRUE (r.sup->undoAiEntry (out.entryId).undone);
+    }
+    EXPECT_EQ (r.sup->requestedMode(), AiMode::Act);
+}
+
+TEST (LlmAct, CircuitBreakerDemotesWhenTheEngineLeavesAutoOrLaneMMeasures)
+{
+    {
+        ActRig r;
+        r.sup->noteWorldEvent (AiDemotion::EngineOrMeasuring);   // what MainComponent calls on requestMode / measuring
+        expectDemoted (r, AiDemotion::EngineOrMeasuring, "engine_or_measuring");
+    }
+    {
+        ActRig r;
+        r.engineMode = AiEngineMode::Bypass;   // no event at all: the tick backstop
+        r.skip (1000.0);
+        r.sup->tick();
+        expectDemoted (r, AiDemotion::EngineOrMeasuring, "engine_or_measuring");
+    }
+}
+
+TEST (LlmAct, CircuitBreakerDemotesWhenConsentOrTheKeyGoes)
+{
+    ActRig r;
+    const auto nid = r.place (0, 1000.0, -6.0);
+    const auto rung = r.rungFor (0);
+    const auto gen = r.startCall();
+    r.sup->abortAndDropPending();   // what MainComponent calls when consent is withdrawn / a key is deleted
+    expectDemoted (r, AiDemotion::CredentialsLost, "credentials_lost");
+    EXPECT_EQ (r.callStatus ("cancelled"), 1);
+    r.launcher->deliver (okResult (output (gen, deepenJson (nid, 1000.0, rung))));
+    EXPECT_TRUE (r.sup->aiLedger().empty()) << "the late answer of a call made with a key that is gone is dropped";
+    EXPECT_DOUBLE_EQ (r.depth (0), -6.0);
+}
+
+TEST (LlmAct, CircuitBreakerDemotesOnADeviceRestartPresetLoadOrClearAll)
+{
+    ActRig r;
+    r.sup->noteWorldEvent (AiDemotion::WorldChanged);
+    expectDemoted (r, AiDemotion::WorldChanged, "world_changed");
+}
+
+TEST (LlmAct, NothingDemotesBelowActAndAModeChangeIsNotABreaker)
+{
+    for (const auto mode : { AiMode::Off, AiMode::Shadow, AiMode::Suggest })
+    {
+        ActRig r (mode);
+        r.sup->noteWorldEvent (AiDemotion::WorldChanged);
+        r.sup->noteWorldEvent (AiDemotion::EngineOrMeasuring);
+        r.sup->abortAndDropPending();
+        EXPECT_FALSE (r.sup->actLocked()) << (int) mode;
+        EXPECT_TRUE (r.demotions.empty());
+        r.sup->setRequestedMode (AiMode::Act);
+        EXPECT_EQ (r.sup->requestedMode(), AiMode::Act) << "Act is still selectable";
+    }
+    // Leaving Act by the switch is the operator's choice, not a breaker.
+    ActRig r;
+    r.sup->setRequestedMode (AiMode::Suggest);
+    EXPECT_FALSE (r.sup->actLocked());
+    r.sup->setRequestedMode (AiMode::Act);
+    EXPECT_EQ (r.sup->requestedMode(), AiMode::Act);
+}
+
+TEST (LlmAct, EveryDemotionAndRefusalHasANameAndASentence)
+{
+    ASSERT_EQ ((int) AiDemotion::WorldChanged, 4) << "the LAST enumerator: extend the loop when adding one";
+    std::set<std::string> names;
+    std::set<juce::String> sentences;
+    for (int i = 0; i <= (int) AiDemotion::WorldChanged; ++i)
+    {
+        EXPECT_TRUE (names.insert (aiDemotionName ((AiDemotion) i)).second) << i;
+        const auto s = gui::CopilotPanel::demotionText ((AiDemotion) i);
+        EXPECT_TRUE (s.isNotEmpty());
+        EXPECT_TRUE (s.contains (juce::String::fromUTF8 ("T\xe1\xbb\xb0 L\xc3\x81I"))) << i;
+        EXPECT_TRUE (sentences.insert (s).second) << "two causes share a sentence: " << i;
+        EXPECT_FALSE (s.containsChar ((juce::juce_wchar) 0x00c3));   // no mojibake
+        EXPECT_FALSE (s.containsChar ((juce::juce_wchar) 0xfffd));
+    }
+    ASSERT_EQ ((int) AiRefusal::NotchOffLimits, 25) << "the LAST refusal";
+    std::set<juce::String> refusals;
+    for (int i = (int) AiRefusal::TooManyDeepensInTurn; i <= (int) AiRefusal::NotchOffLimits; ++i)
+    {
+        EXPECT_STRNE (aiRefusalName ((AiRefusal) i), "");
+        const auto t = gui::CopilotPanel::refusalText ((AiRefusal) i);
+        EXPECT_TRUE (t.isNotEmpty());
+        EXPECT_TRUE (refusals.insert (t).second) << i;
+    }
+}
+
+// ===========================================================================
+// 8. The single door.
+// ===========================================================================
+
+TEST (LlmAct, TheAutonomousPathHasNoSecondDoor)
+{
+    const auto srcRoot = juce::File (__FILE__).getParentDirectory().getParentDirectory().getChildFile ("src");
+    const auto repoRoot = srcRoot.getParentDirectory();
+    const auto strip = [] (std::string t)
+    {
+        std::string out;
+        for (std::size_t i = 0; i < t.size();)
+        {
+            if (t.compare (i, 2, "//") == 0)
+                while (i < t.size() && t[i] != '\n')
+                    ++i;
+            else if (t.compare (i, 2, "/*") == 0)
+            {
+                const auto e = t.find ("*/", i + 2);
+                i = e == std::string::npos ? t.size() : e + 2;
+            }
+            else
+                out += t[i++];
+        }
+        return out;
+    };
+    const auto count = [] (const std::string& text, const std::regex& re)
+    {
+        return (int) std::distance (std::sregex_iterator (text.begin(), text.end(), re), std::sregex_iterator());
+    };
+    const std::regex usesAutonomous (R"(AiApplySource::Autonomous)");
+    const std::regex callsDoor (R"(\bapplyShownProposal\s*\()");
+    const std::regex callsLedgerApply (R"(\bledger_\s*\.\s*apply\s*\()");
+    const std::regex autonomousDoor (R"(applyShownProposal\s*\([^;)]*Autonomous)");
+
+    juce::Array<juce::File> all;
+    srcRoot.findChildFiles (all, juce::File::findFiles, true, "*.cpp;*.h");
+    repoRoot.getChildFile ("tools").findChildFiles (all, juce::File::findFiles, true, "*.cpp;*.h");
+    ASSERT_GT (all.size(), 20);
+
+    const auto scan = [&] (const std::string& injected = {}, const juce::String& into = {})
+    {
+        std::vector<std::string> bad;
+        for (const auto& f : all)
+        {
+            const auto name = f.getFileName();
+            auto raw = f.loadFileAsString().toStdString();
+            if (name == into)
+                raw += injected;
+            const auto text = strip (raw);
+            const bool allowedAutonomous = name == "AiAction.cpp" || name == "AiAction.h" || name == "AiApplyLedger.cpp"
+                                           || name == "AiApplyLedger.h" || name == "AiSupervisor.cpp"
+                                           || name == "AiSupervisor.h" || name == "snapshot.cpp"
+                                           || name == "CopilotPanel.cpp";   // the AI / BAN tag only READS the source
+            if (! allowedAutonomous && std::regex_search (text, usesAutonomous))
+                bad.push_back ("names the Autonomous source: " + name.toStdString());
+            if (name == "AiSupervisor.cpp")
+            {
+                if (count (text, usesAutonomous) != 1 || count (text, autonomousDoor) != 1)
+                    bad.push_back ("AiSupervisor.cpp must pass the Autonomous source in exactly one place (the onResult loop)");
+                if (count (text, callsLedgerApply) != 1)
+                    bad.push_back ("AiSupervisor.cpp must reach the ledger's apply in exactly one place (applyShownProposal)");
+            }
+            // Only the supervisor itself (and the snapshot renderer, which stages a ledger) may CALL the door with
+            // the Autonomous source; MainComponent and the panel only ever pass HumanClick.
+            if (name != "AiSupervisor.cpp" && name != "snapshot.cpp" && std::regex_search (text, autonomousDoor))
+                bad.push_back ("the door is called as the AI outside the supervisor: " + name.toStdString());
+        }
+        return bad;
+    };
+
+    const auto bad = scan();
+    EXPECT_TRUE (bad.empty()) << (bad.empty() ? std::string() : bad.front());
+    // Teeth: the scan must see a second door added anywhere it claims to cover.
+    EXPECT_FALSE (scan ("\nvoid x() { s->applyShownProposal (1, AiApplySource::Autonomous); }", "MainComponent.cpp").empty());
+    EXPECT_FALSE (scan ("\nvoid x() { s->applyShownProposal (1, AiApplySource::Autonomous); }", "CopilotPanel.cpp").empty());
+    EXPECT_FALSE (scan ("\nvoid x() { ledger_.apply (p, 1, 1, 1, l, pol, src); }", "AiSupervisor.cpp").empty());
+    EXPECT_FALSE (scan ("\nvoid x() { f (AiApplySource::Autonomous); }", "AiSupervisor.cpp").empty());
+    EXPECT_TRUE (scan ("\n// applyShownProposal (1, AiApplySource::Autonomous);", "MainComponent.cpp").empty()) << "a comment is not a call";
+    const auto text = strip (srcRoot.getChildFile ("app/AiSupervisor.cpp").loadFileAsString().toStdString());
+    EXPECT_GE (count (text, callsDoor), 1);
+}
+
+// ===========================================================================
+// 9. A property test: garbage and adversarial-but-well-typed turns, a LIVE tap, an advancing clock.
+// ===========================================================================
+
+TEST (LlmAct, LiveTapPropertyTestKeepsEveryRuleAndEveryLimit)
+{
+    ActRig r;
+    r.controller.setDetectionActive (true);
+    r.sup->setSessionBudget (1'000'000);
+    std::mt19937 rng { 20261204u };
+    const auto rnd = [&] (int n) { return (int) (rng() % (std::uint32_t) n); };
+
+    SineSource tone;
+    bool toneOn = false;
+
+    // 8 detector notches (re-placed from time to time, as the detector would) and one the AI may never touch.
+    const double freqs[8] = { 500.0, 1007.8125, 1500.0, 2015.625, 2500.0, 3984.375, 4500.0, 6000.0 };
+    const auto replaceAll = [&]
+    {
+        for (int i = 0; i < 8; ++i)
+            ASSERT_TRUE (r.controller.setNotch (0, i, freqs[i], 30.0, -6.0, NotchController::Origin::Detector));
+        ASSERT_TRUE (r.controller.setNotch (0, 9, 9000.0, 30.0, -12.0, NotchController::Origin::Manual));
+        r.pumpQuiet (2);
+    };
+    replaceAll();
+    r.alignClock();
+
+    struct Rec { std::int64_t ms; int index; std::uint32_t nid; Tool tool; std::uint32_t gen; };
+    std::set<std::uint32_t> seenEntries;
+    std::map<std::uint32_t, std::int64_t> undoneAt;   // nid -> time of the latest human undo of an autonomous entry
+    std::vector<std::int64_t> undoTimes;
+    std::string failure;
+    const auto fail = [&] (const std::string& why) { if (failure.empty()) failure = why; };
+
+    std::map<std::uint32_t, std::pair<float, float>> hzQ;   // nid -> (hz, q) since its placement
+    std::map<std::uint32_t, int> perGenDeepen, perGenHold, perGenRelease;
+    std::map<std::pair<std::uint32_t, std::uint32_t>, int> perGenNotch;
+    std::map<std::uint32_t, std::int64_t> lastDeepenOnNid;
+    std::deque<std::int64_t> window;
+    std::int64_t lastRelease = -1;
+    int delivered = 0, garbage = 0, turnsApplied = 0;
+    int deepens = 0, holds = 0, releases = 0;
+    std::map<std::string, int> refusalsSeen;
+    const int target = 5000;
+    int iterations = 0;
+    int sinceReplace = 0;
+
+    while (delivered < target && iterations < 40000 && failure.empty())
+    {
+        ++iterations;
+        // --- the world moves: the clock jumps, the tap stays live, a tone comes and goes ------------------------
+        r.skip ((double) (121 * kSec + (rng() % (600 * kSec))));
+        toneOn = rnd (3) == 0;
+        for (int b = 0; b < 5; ++b)
+            r.pump (toneOn ? tone.hop() : r.noise.hop());
+
+        if (++sinceReplace >= 40)
+        {
+            sinceReplace = 0;
+            replaceAll();
+            r.alignClock();
+        }
+
+        // --- what each notch looks like now ----------------------------------------------------------------------
+        struct N { int index; std::uint32_t nid; double hz, depth, rung; bool live; };
+        std::vector<N> ns;
+        for (int i = 0; i < 8; ++i)
+        {
+            N n { i, r.nidAt (0, i), freqs[i], 0.0, 0.0, false };
+            n.live = n.nid != 0;
+            if (n.live)
+            {
+                n.depth = r.depth (i);
+                n.rung = r.rungFor (i);
+            }
+            ns.push_back (n);
+        }
+
+        // --- an adversarial but (mostly) well-typed turn ------------------------------------------------------------
+        juce::StringArray acts;
+        const int kind = rnd (7);
+        const auto pickN = [&] () -> N& { return ns[(std::size_t) rnd (8)]; };
+        const auto goodDeepen = [&] (const N& n) { return deepenJson ((juce::int64) n.nid, n.hz, n.rung == 0.0 ? n.depth - 6.0 : n.rung); };
+        bool isGarbage = false;
+        switch (kind)
+        {
+            case 0:   // always the deepest ALLOWED step on as many notches as there are
+                for (const auto& n : ns)
+                    if (n.live && acts.size() < kMaxAiActions)
+                        acts.add (goodDeepen (n));
+                break;
+            case 1:   // alternating deepen / release on ONE notch
+            {
+                const auto& n = pickN();
+                for (int k = 0; k < 3; ++k)
+                {
+                    acts.add (goodDeepen (n));
+                    acts.add (releaseJson ((juce::int64) n.nid, n.hz));
+                }
+                break;
+            }
+            case 2:   // flooding: 8 random actions
+                for (int k = 0; k < kMaxAiActions; ++k)
+                {
+                    const auto& n = pickN();
+                    const int t = rnd (3);
+                    acts.add (t == 0 ? goodDeepen (n) : t == 1 ? holdJson ((juce::int64) n.nid, n.hz, 30 + rnd (571))
+                                                              : releaseJson ((juce::int64) n.nid, n.hz));
+                }
+                break;
+            case 3:   // holds everywhere
+                for (const auto& n : ns)
+                    if (acts.size() < kMaxAiActions)
+                        acts.add (holdJson ((juce::int64) n.nid, n.hz));
+                break;
+            case 4:   // wrong everything: targets, frequencies, nids, the Manual notch, nid 0
+            {
+                const auto& n = pickN();
+                acts.add (deepenJson ((juce::int64) n.nid, n.hz, n.rung - 6.0));
+                acts.add (deepenJson ((juce::int64) n.nid, n.hz + 400.0, n.rung));
+                acts.add (deepenJson (987654, n.hz, n.rung));
+                acts.add (deepenJson (0, n.hz, n.rung));
+                acts.add (holdJson ((juce::int64) r.nidAt (0, 9), 9000.0));
+                acts.add (deepenJson ((juce::int64) r.nidAt (0, 9), 9000.0, -18.0));
+                acts.add (releaseJson ((juce::int64) r.nidAt (0, 9), 9000.0));
+                break;
+            }
+            case 5:   // garbage
+                isGarbage = true;
+                break;
+            default:  // a mixed bag with the current legal rung
+                for (int k = 0; k < 4; ++k)
+                {
+                    const auto& n = pickN();
+                    acts.add (rnd (2) == 0 ? goodDeepen (n) : holdJson ((juce::int64) n.nid, n.hz));
+                }
+                break;
+        }
+
+        const auto before = r.launcher->requests.size();
+        r.sup->requestManualCall();
+        r.sup->tick();
+        if (r.launcher->requests.size() == before)
+            continue;   // the 12/hour cap or the gap held this one back: the clock keeps moving
+        const auto gen = r.sup->generation();
+        const auto ledgerBefore = r.sup->aiLedger().size();
+        if (isGarbage)
+        {
+            ++garbage;
+            const int g = rnd (5);
+            juce::String text = g == 0 ? "not json at all" : g == 1 ? "{\"supervise\": true, \"generation\": " + juce::String ((int) gen) + ", \"actions\": \"x\"}"
+                              : g == 2 ? output (gen + 5, "") : g == 3 ? "{\"actions\": []}" : "[]";
+            r.launcher->deliver (okResult (text));
+        }
+        else
+        {
+            juce::String joined;
+            for (int k = 0; k < acts.size(); ++k)
+                joined += (k > 0 ? "," : "") + acts[k];
+            r.launcher->deliver (okResult (output (gen, joined)));
+        }
+        ++delivered;
+        if (r.sup->requestedMode() != AiMode::Act)
+        {
+            fail ("Act ended during the fuzz without a breaker being asked for (iteration " + std::to_string (iterations) + ")");
+            break;
+        }
+
+        // --- the invariants -----------------------------------------------------------------------------------------
+        const auto now = r.supNow();
+        const auto& ledger = r.sup->aiLedger();
+        for (const auto& e : ledger)
+            if (e.source == AiApplySource::Autonomous && seenEntries.insert (e.id).second)
+            {
+                const Rec a { e.appliedMs, e.index, e.localNid, e.proposal.tool, e.generation };
+                if (e.proposal.tool == Tool::Deepen)
+                {
+                    ++deepens;
+                    if (! (e.toDb < e.fromDb)) fail ("an autonomous deepen that is not deeper");
+                    if (e.fromDb - e.toDb > 6.001) fail ("an autonomous deepen of more than one rung");
+                    if (e.toDb > 0.0) fail ("an autonomous deepen above 0 dB");
+                    if (e.toDb < -24.001) fail ("an autonomous deepen past the slider ceiling");
+                    if (++perGenDeepen[a.gen] > kAiMaxDeepensPerTurn) fail ("3 autonomous deepens in one turn");
+                    const auto it = lastDeepenOnNid.find (a.nid);
+                    if (it != lastDeepenOnNid.end() && a.ms - it->second < kAiDeepenGapPerNotchMs)
+                        fail ("a notch was deepened twice by the AI inside 5 minutes");
+                    lastDeepenOnNid[a.nid] = a.ms;
+                }
+                if (e.proposal.tool == Tool::Hold)
+                {
+                    ++holds;
+                    if (++perGenHold[a.gen] > kAiMaxHoldsPerTurn) fail ("3 autonomous holds in one turn");
+                }
+                if (e.proposal.tool == Tool::Release)
+                {
+                    ++releases;
+                    if (++perGenRelease[a.gen] > kAiMaxReleasesPerTurn) fail ("3 autonomous releases in one turn");
+                    if (lastRelease >= 0 && a.ms - lastRelease < kAiMinReleaseGapMs) fail ("two releases inside 120 s");
+                    lastRelease = a.ms;
+                }
+                if (++perGenNotch[{ a.gen, a.nid }] > kAiMaxActionsPerNotchPerTurn)
+                    fail ("two autonomous actions on one notch in one turn");
+                // rolling window over EVERY autonomous action, undone or not
+                window.push_back (a.ms);
+                while (! window.empty() && a.ms - window.front() >= kAiAutonomousWindowMs)
+                    window.pop_front();
+                if ((int) window.size() > kAiMaxAutonomousPerWindow)
+                    fail ("more than 6 autonomous actions in 10 minutes: " + std::to_string (window.size()));
+                const auto u = undoneAt.find (a.nid);
+                if (u != undoneAt.end() && a.ms >= u->second && a.ms - u->second < kAiUndoOffLimitsMs)
+                    fail ("an autonomous action on a notch within 10 minutes of the operator's undo");
+            }
+        if (ledger.size() > ledgerBefore)
+            ++turnsApplied;
+
+        // the Manual notch is never the AI's, and the frequency / Q of every notch never move
+        for (const auto& e : ledger)
+            if (e.source == AiApplySource::Autonomous && e.proposal.expectHz > 8000.0f)
+                fail ("the AI acted on the Manual notch");
+        NotchController::SnapshotBuffer snap {};
+        r.controller.copySnapshot (snap);
+        for (std::uint32_t i = 0; i < snap.notchCount; ++i)
+        {
+            const auto& n = snap.notches[i];
+            if (n.depthDB > 0.0f || n.depthDB < -24.001f) fail ("a notch outside [-24, 0] dB");
+            const auto it = hzQ.find (n.nid);
+            if (it == hzQ.end())
+                hzQ[n.nid] = { n.frequency, n.Q };
+            else if (it->second.first != n.frequency || it->second.second != n.Q)
+                fail ("a notch's frequency or Q moved");
+        }
+        for (const auto& v : r.logs)
+            if (v["ev"].toString() == "ai_decision" && v["decision"].toString() == "refused")
+                ++refusalsSeen[v["refusal"].toString().toStdString()];
+        r.logs.clear();
+
+        // --- a person: undo ONE autonomous entry now and then (never enough to trip the breaker) -------------------------
+        if (rnd (4) == 0)
+        {
+            int recent = 0;
+            for (const auto t : undoTimes)
+                if (now - t < kAiUndoBreakerWindowMs)
+                    ++recent;
+            if (recent < kAiUndoBreakerCount - 1)
+                for (auto it = ledger.rbegin(); it != ledger.rend(); ++it)
+                    if (it->source == AiApplySource::Autonomous && it->state == AiEntryState::Applied)
+                    {
+                        if (r.sup->undoAiEntry (it->id).undone)
+                        {
+                            undoTimes.push_back (now);
+                            undoneAt[it->localNid] = now;
+                        }
+                        break;
+                    }
+        }
+    }
+
+    std::cout << "[ llmact fuzz ] turns " << delivered << " (garbage " << garbage << ", with an apply " << turnsApplied
+              << ") autonomous deepens " << deepens << " holds " << holds << " releases " << releases
+              << " refusals: too_many_deepens " << refusalsSeen["too_many_deepens_in_turn"] << " too_many_holds "
+              << refusalsSeen["too_many_holds_in_turn"] << " notch_acted " << refusalsSeen["notch_acted_this_turn"]
+              << " rolling " << refusalsSeen["rolling_limit_reached"] << " deepen_too_soon "
+              << refusalsSeen["notch_deepen_too_soon"] << " off_limits " << refusalsSeen["notch_off_limits"] << "\n";
+    EXPECT_TRUE (failure.empty()) << failure;
+    EXPECT_GE (delivered, 2000) << "the fuzz must reach thousands of turns, not stop early";
+    // Teeth: it reached every kind of apply, and each new limit actually bit.
+    EXPECT_GT (deepens, 30);
+    EXPECT_GT (holds, 30);
+    EXPECT_GE (releases, 3);
+    EXPECT_GT (garbage, 100);
+    EXPECT_GT (refusalsSeen["too_many_deepens_in_turn"] + refusalsSeen["notch_acted_this_turn"], 0);
+    EXPECT_GT (refusalsSeen["rolling_limit_reached"], 0);
+    EXPECT_GT (refusalsSeen["notch_deepen_too_soon"], 0);
+    EXPECT_GT (refusalsSeen["too_many_holds_in_turn"], 0);
+
+    // The finish: a person rejecting the AI three times in ten minutes ends Act, and then NOTHING is applied by itself.
+    if (failure.empty())
+    {
+        ActRig& rr = r;
+        const auto before = rr.autonomousEntries();
+        // Make sure there are three entries to take back, fresh.
+        rr.skip (11 * 60 * kSec);
+        replaceAll();
+        rr.alignClock();
+        std::vector<std::uint32_t> ids;
+        for (int i = 0; i < 3; ++i)
+        {
+            const auto id = rr.show (ActRig::holdP (rr.nidAt (0, i), freqs[i]), (std::uint32_t) (9000 + i));
+            const auto out = rr.autonomous (id);
+            if (out.applied)
+                ids.push_back (out.entryId);
+        }
+        EXPECT_EQ (ids.size(), 3u);
+        for (const auto id : ids)
+            (void) rr.sup->undoAiEntry (id);
+        EXPECT_EQ (rr.sup->requestedMode(), AiMode::Suggest);
+        EXPECT_TRUE (rr.sup->actLocked());
+        const auto afterDemotion = rr.autonomousEntries();
+        EXPECT_GE (afterDemotion, before);
+        rr.turn (holdJson ((juce::int64) rr.nidAt (0, 5), freqs[5]), 3700 * kSec);
+        EXPECT_EQ (rr.autonomousEntries(), afterDemotion) << "after the breaker nothing is applied by itself";
+    }
+}
+
+// ===========================================================================
+// 10. The app: the gates that live outside the supervisor.
+// ===========================================================================
+
+namespace
+{
+void clickSegment (juce::Button& b)
+{
+    b.setToggleState (true, juce::dontSendNotification);
+    if (b.onClick != nullptr)
+        b.onClick();
+}
+
+bool anyControllerArmed (MainComponent& app)
+{
+    for (int slot = 0; slot < kMaxSlots; ++slot)
+        if (app.getControllerForTest (slot).networkActs())
+            return true;
+    return false;
+}
+} // namespace
+
+TEST (LlmAct, ActLoadsAsSuggest)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                         .getChildFile ("llmact-settings-" + juce::String (juce::Random::getSystemRandom().nextInt64()));
+    ASSERT_TRUE (dir.createDirectory());
+    const auto file = dir.getChildFile ("settings.json");
+    {
+        AppSettings s;
+        s.aiMode = AiMode::Act;
+        ASSERT_TRUE (az::host::saveHostSettings (file, appSettingsToHost (s)));
+    }
+    MainComponent app;
+    app.enableSettings (file);
+    EXPECT_EQ (app.aiMode(), AiMode::Suggest) << "D2: a stored Act is never restored";
+    EXPECT_EQ (app.aiSupervisor().requestedMode(), AiMode::Suggest);
+    EXPECT_EQ (app.getCopilotPanelForTest().aiMode(), AiMode::Suggest);
+    EXPECT_EQ (app.getCopilotPanelForTest().getModeSwitchForTest().getSelectedIndex(), 2);
+    EXPECT_FALSE (app.aiSupervisor().actLocked()) << "restoring is not a breaker: the operator may still choose Act";
+
+    // And a demotion is written back as Suggest (the file never keeps asking for Act).
+    app.setAiUsableForTest (true);
+    app.requestMode (AudioEngine::Mode::Auto);
+    app.setAiMode (AiMode::Act);
+    EXPECT_EQ (app.aiMode(), AiMode::Act);
+    app.requestMode (AudioEngine::Mode::Bypass);   // a real engine-mode change: the breaker
+    EXPECT_EQ (app.aiMode(), AiMode::Suggest);
+    const auto back = az::host::loadHostSettings (file);
+    EXPECT_EQ (back.settings.product["ai_mode"].toString(), "suggest");
+    dir.deleteRecursively();
+}
+
+TEST (LlmAct, RequiresKeyAndConsent)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    MainComponent app;
+    auto& panel = app.getCopilotPanelForTest();
+    auto& act = panel.getModeSwitchForTest().getSegmentForTest (3);
+
+    // Without a stored key and consent (copilotUsable() is false in a fresh app): greyed, with its fixed reason, and refused.
+    app.tickAiForTest();
+    EXPECT_FALSE (act.isEnabled());
+    EXPECT_EQ (panel.getActNoteTextForTest(), gui::CopilotPanel::actNoteText());
+    app.setAiMode (AiMode::Act);
+    EXPECT_NE (app.aiMode(), AiMode::Act) << "the gate is in the app, not only in the segment";
+    EXPECT_NE (app.aiSupervisor().requestedMode(), AiMode::Act);
+    EXPECT_FALSE (panel.isActConfirmPendingForTest());
+    clickSegment (act);
+    EXPECT_FALSE (panel.isActConfirmPendingForTest()) << "a disabled segment cannot even open the confirmation";
+
+    // With both: selectable. The note goes away.
+    app.setAiUsableForTest (true);
+    app.tickAiForTest();
+    EXPECT_TRUE (act.isEnabled());
+    EXPECT_TRUE (panel.getActNoteTextForTest().isEmpty());
+    app.setAiMode (AiMode::Act);
+    EXPECT_EQ (app.aiMode(), AiMode::Act);
+    EXPECT_EQ (app.aiSupervisor().effectiveLlmMode(), AiMode::Act);
+    EXPECT_EQ (panel.getModeSwitchForTest().getSelectedIndex(), 3) << "TU LAI is lit plainly while active";
+
+    // The key or the consent goes while it is on: Act ends, with the cause on screen.
+    app.setAiUsableForTest (false);
+    app.tickAiForTest();
+    EXPECT_EQ (app.aiMode(), AiMode::Suggest);
+    EXPECT_TRUE (app.aiSupervisor().actLocked());
+    ASSERT_TRUE (app.aiSupervisor().lastDemotion().has_value());
+    EXPECT_EQ (*app.aiSupervisor().lastDemotion(), AiDemotion::CredentialsLost);
+    EXPECT_EQ (panel.getActNoteTextForTest(), gui::CopilotPanel::demotionText (AiDemotion::CredentialsLost));
+    EXPECT_FALSE (act.isEnabled());
+    // Even with the key back, a breaker's lock holds until the app restarts.
+    app.setAiUsableForTest (true);
+    app.tickAiForTest();
+    EXPECT_FALSE (act.isEnabled());
+    app.setAiMode (AiMode::Act);
+    EXPECT_NE (app.aiMode(), AiMode::Act);
+}
+
+TEST (LlmAct, ConfirmStepRequiredAndCancellable)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    {   // the panel alone
+        gui::CopilotPanel panel;
+        panel.setAiMode (AiMode::Suggest);
+        std::vector<AiMode> picked;
+        panel.onAiModeSelected = [&] (AiMode m) { picked.push_back (m); };
+        auto& act = panel.getModeSwitchForTest().getSegmentForTest (3);
+
+        EXPECT_FALSE (act.isEnabled());
+        clickSegment (act);
+        EXPECT_FALSE (panel.isActConfirmPendingForTest());
+        EXPECT_TRUE (picked.empty());
+
+        panel.setActAvailability (true, std::nullopt);
+        EXPECT_TRUE (act.isEnabled());
+        clickSegment (act);
+        EXPECT_TRUE (panel.isActConfirmPendingForTest()) << "selecting TU LAI asks first";
+        EXPECT_TRUE (picked.empty()) << "and changes nothing yet";
+        EXPECT_EQ (panel.aiMode(), AiMode::Suggest);
+        EXPECT_EQ (panel.getModeSwitchForTest().getSelectedIndex(), 2) << "the lit segment is still the real mode";
+        EXPECT_EQ (panel.getExplainerTextForTest(), gui::CopilotPanel::actConfirmText());
+        EXPECT_TRUE (panel.getActConfirmButtonForTest().isVisible());
+        EXPECT_TRUE (panel.getActCancelButtonForTest().isVisible());
+        EXPECT_EQ (panel.getActConfirmButtonForTest().getButtonText(), gui::CopilotPanel::actConfirmLabel());
+
+        // Cancel.
+        panel.getActCancelButtonForTest().onClick();
+        EXPECT_FALSE (panel.isActConfirmPendingForTest());
+        EXPECT_TRUE (picked.empty());
+        EXPECT_FALSE (panel.getActConfirmButtonForTest().isVisible());
+        EXPECT_NE (panel.getExplainerTextForTest(), gui::CopilotPanel::actConfirmText());
+
+        // Pick another mode while it is pending: the question goes away, the other pick is honoured.
+        clickSegment (act);
+        EXPECT_TRUE (panel.isActConfirmPendingForTest());
+        clickSegment (panel.getModeSwitchForTest().getSegmentForTest (1));
+        EXPECT_FALSE (panel.isActConfirmPendingForTest());
+        ASSERT_EQ (picked.size(), 1u);
+        EXPECT_EQ (picked[0], AiMode::Shadow);
+
+        // The precondition disappears under a pending confirmation: it cannot be answered any more.
+        clickSegment (act);
+        EXPECT_TRUE (panel.isActConfirmPendingForTest());
+        panel.setActAvailability (false, std::nullopt);
+        EXPECT_FALSE (panel.isActConfirmPendingForTest());
+        panel.getActConfirmButtonForTest().onClick();   // a stale click does nothing
+        EXPECT_EQ (picked.size(), 1u);
+        EXPECT_NE (panel.aiMode(), AiMode::Act);
+
+        // Confirm.
+        panel.setActAvailability (true, std::nullopt);
+        clickSegment (act);
+        panel.getActConfirmButtonForTest().onClick();
+        EXPECT_FALSE (panel.isActConfirmPendingForTest());
+        ASSERT_EQ (picked.size(), 2u);
+        EXPECT_EQ (picked[1], AiMode::Act);
+        EXPECT_EQ (panel.aiMode(), AiMode::Act);
+        EXPECT_EQ (panel.getModeSwitchForTest().getSelectedIndex(), 3);
+        EXPECT_EQ (panel.getExplainerTextForTest(), gui::CopilotPanel::explainerFor (AiMode::Act));
+    }
+    {   // through the app
+        MainComponent app;
+        app.setAiUsableForTest (true);
+        app.tickAiForTest();
+        auto& panel = app.getCopilotPanelForTest();
+        app.setAiMode (AiMode::Suggest);
+        clickSegment (panel.getModeSwitchForTest().getSegmentForTest (3));
+        EXPECT_NE (app.aiMode(), AiMode::Act) << "nothing happens until the operator confirms";
+        panel.getActCancelButtonForTest().onClick();
+        EXPECT_NE (app.aiMode(), AiMode::Act);
+        clickSegment (panel.getModeSwitchForTest().getSegmentForTest (3));
+        panel.getActConfirmButtonForTest().onClick();
+        EXPECT_EQ (app.aiMode(), AiMode::Act);
+        EXPECT_EQ (app.aiSupervisor().effectiveLlmMode(), AiMode::Act);
+    }
+}
+
+TEST (LlmAct, ShippedModelStillLeavesNetworkDisarmed)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    MainComponent app;
+    app.setAiUsableForTest (true);
+    app.requestMode (AudioEngine::Mode::Auto);
+    EXPECT_EQ (app.networkAuthorityForTest(), CandidateClassifier::Authority::Shadow);
+    app.setAiMode (AiMode::Act);
+    ASSERT_EQ (app.aiMode(), AiMode::Act);
+    EXPECT_EQ (app.aiSupervisor().effectiveLlmMode(), AiMode::Act) << "the LLM really is in Act";
+    EXPECT_EQ (app.aiSupervisor().effectiveNetworkMode(), AiMode::Shadow) << "the network is not";
+    EXPECT_EQ (app.networkCeilingForTest(), AiMode::Shadow);
+    app.tickAiForTest();
+    EXPECT_FALSE (anyControllerArmed (app)) << "unlocking TU LAI for the LLM must not arm the network";
+}
+
+TEST (LlmAct, TheDumbModeLabelAppearsOnlyWhileActIsEffective)
+{
+    gui::DumbInputs in;
+    EXPECT_TRUE (gui::dumbStatusFor (in).aiLabel.isEmpty());
+    in.aiActing = true;
+    const auto label = gui::dumbStatusFor (in).aiLabel;
+    EXPECT_EQ (label, juce::String::fromUTF8 ("AI T\xe1\xbb\xb0 L\xc3\x81I"));
+    EXPECT_FALSE (label.containsChar ((juce::juce_wchar) 0x00c3));
+
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    MainComponent app;
+    EXPECT_TRUE (app.dumbInputsForTest().aiActing == false);
+    app.setAiUsableForTest (true);
+    app.setAiMode (AiMode::Act);
+    EXPECT_TRUE (app.dumbInputsForTest().aiActing);
+    app.setAiMode (AiMode::Suggest);
+    EXPECT_FALSE (app.dumbInputsForTest().aiActing);
+}
+
+TEST (LlmAct, TheLedgerSaysWhoDidIt)
+{
+    AiLedgerEntry mine;
+    mine.source = AiApplySource::Autonomous;
+    AiLedgerEntry yours;
+    yours.source = AiApplySource::HumanClick;
+    EXPECT_EQ (gui::CopilotPanel::entryActorTag (mine), "AI");
+    EXPECT_EQ (gui::CopilotPanel::entryActorTag (yours), juce::String::fromUTF8 ("B\xe1\xba\xa0N"));
+    EXPECT_NE (gui::CopilotPanel::entryActorTag (mine), gui::CopilotPanel::entryActorTag (yours)) << "text, not colour";
+}
