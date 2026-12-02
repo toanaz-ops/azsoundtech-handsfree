@@ -1344,6 +1344,35 @@ class Schema4Logstats(unittest.TestCase):
         self.assertEqual((n["depth_db"], n["deepest_db"], n["detector_deepest_db"]), (-12, -12, -6))
         self.assertEqual(n["retunes"], 1)
 
+    def test_ai_assist_keeps_the_depth_the_ai_earned_out_of_the_detector_evidence(self):
+        # Phase review F3: a depth an AI apply earned and the room memory / a reclamp handed back
+        # must not feed the copilot's own "ceiling" finding (the AI's action is not loop-gain evidence).
+        def set_(index, hz, depth, **extra):
+            return {"ev": "notch_set", "t": 1.0 + index, "slot": 0, "lane": 0, "index": index, "hz": hz,
+                    "origin": "detector", "depth_db": depth, "author": "detector", "nid": index + 1, **extra}
+
+        def retune(index, depth, **extra):
+            return {"ev": "notch_retune", "t": 10.0 + index, "slot": 0, "lane": 0, "index": index, "hz": 0.0,
+                    "origin": "detector", "depth_db": depth, "author": "detector", "reason": "reclamp",
+                    "nid": index + 1, **extra}
+
+        events = [
+            {"ev": "tuning", "t": 0.0, "slot": 0, "depth_db": -24},
+            set_(0, 1000.0, -24, ai_assist="memory"),   # started deep because the AI earned it
+            set_(1, 2000.0, -24),                         # control: the detector's own depth
+            set_(2, 3000.0, -6), retune(2, -24, ai_assist="reclamp"),   # reclamped back to the AI's depth
+            set_(3, 4000.0, -6), retune(3, -24),                          # control: the detector's own reclamp
+        ]
+        notches = {round(n["hz"]): n for n in logstats.summarise(events)["notches"]}
+        self.assertEqual(notches[1000]["ai_assist"], "memory")
+        self.assertIsNone(notches[1000]["detector_deepest_db"])
+        self.assertEqual(notches[2000]["detector_deepest_db"], -24)
+        self.assertEqual(notches[3000]["detector_deepest_db"], -6)
+        self.assertEqual(notches[3000]["deepest_db"], -24, "the running depth is still what it was")
+        self.assertEqual(notches[4000]["detector_deepest_db"], -24)
+        hz_with_ceiling = sorted(f["evidence"]["hz"] for f in copilot.findings(events) if f["code"] == "ceiling")
+        self.assertEqual(hz_with_ceiling, [2000.0, 4000.0])
+
     def test_schema_1_to_3_logs_read_as_before(self):
         # No `author` on any line: detector-origin = detector, everything else = human
         # (preset / manual / soundcheck). Nothing about the schema-4 summary prints.
@@ -2060,6 +2089,50 @@ class SuggestRequestIsUnchanged(unittest.TestCase):
         self.assertIn("4 take-backs", ts.system)
         self.assertIn("holds_left", ts.specs["current_state"]["description"])
         self.assertNotEqual(ts.specs["current_state"]["description"], pin["specs"]["current_state"]["description"])
+
+
+class ActBaseUrlGate(CliHarness):
+    """Phase review F6: in Act the sidecar itself refuses plain http:// off this machine (the app refuses first)."""
+
+    ACT = json.loads(ACT_STATE_FIXTURE.read_text(encoding="utf-8"))
+
+    def supervise_act(self, url):
+        with mock.patch.object(copilot, "_post_json", side_effect=AssertionError("a request was sent")):
+            return copilot.supervise([], copilot.validate_state(json.loads(json.dumps(self.ACT))),
+                                     "openai_compatible", "m", url, 30.0)
+
+    def test_refuses_plain_http_off_this_machine_before_any_request(self):
+        for url in ("http://example.com/v1", "http://localhost.evil.com/v1", "http://127.0.0.1.evil.com/v1",
+                    "http://10.0.0.5:8080/v1", "http://192.168.1.10/v1", "http://[2001:db8::1]/v1",
+                    "http://user:pw@localhost/v1", "http://localhost@evil.com/v1", "ftp://localhost/v1", ""):
+            with self.subTest(url=url):
+                with self.assertRaises(copilot.AskError) as cm:
+                    self.supervise_act(url)
+                self.assertNotIn("a request was sent", str(cm.exception))
+
+    def test_loopback_http_and_any_https_pass_the_gate(self):
+        for url in ("http://localhost:8080/v1", "http://LOCALHOST/v1", "http://127.0.0.1:9000/v1",
+                    "http://[::1]:8080/v1", "https://api.example.com/v1", "https://example.com:8443/v1"):
+            with self.subTest(url=url):
+                self.assertIsNone(copilot.refuse_unsafe_act_base_url(url))
+
+    def test_the_cli_answers_with_the_json_error_and_exit_3(self):
+        state = Path(self.tmp.name) / "act.json"
+        state.write_text(json.dumps(self.ACT), encoding="utf-8")
+        with mock.patch.object(copilot, "_post_json", side_effect=AssertionError("a request was sent")):
+            rc, out, err = self.run_cli([str(FIXTURE), "--supervise", "--state", str(state), "--json",
+                                         "--provider", "openai_compatible", "--base-url", "http://example.com/v1",
+                                         "--model", "m"])
+        self.assertEqual(rc, copilot.EXIT_ASK_FAILED, err)
+        self.assertEqual(len(out.strip().splitlines()), 1)
+        self.assertIn("error", json.loads(out))
+
+    def test_suggest_mode_is_not_gated_by_this_rule(self):
+        # (the same host is a valid Suggest setup: only Act is stricter)
+        st = copilot.validate_state(make_state())
+        with mock.patch.object(copilot, "_post_json", side_effect=AssertionError("a request was sent")):
+            with self.assertRaises(AssertionError):
+                copilot.supervise([], st, "openai_compatible", "m", "http://example.com/v1", 30.0)
 
 
 class SuperviseDeadline(CliHarness):

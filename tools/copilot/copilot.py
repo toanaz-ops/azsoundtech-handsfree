@@ -2288,6 +2288,19 @@ def ask(events: list[dict], question: str, provider: str, model: str,
                                  timeout)
 
 
+def refuse_unsafe_act_base_url(base_url: str) -> None:
+    """Phase review F6. Act applies the model's answer with no click, so a server off this machine must be
+    reached over https://; plain http:// is for loopback only. Mirrors isActBaseUrlAllowed in
+    src/app/SidecarRunner.cpp (the app refuses first; this is the sidecar's own backstop, so a hand-run or
+    mis-wired call cannot drive Act in clear text). Raises AskError (exit 3, JSON error like any other)."""
+    error = validate_base_url(base_url)   # scheme, userinfo, port, origin
+    parts = urllib.parse.urlsplit(base_url) if error is None else None
+    if error is None and (parts.scheme == "https" or _is_loopback(parts.hostname)):
+        return
+    raise AskError("Từ chối chạy TỰ LÁI tới máy chủ này: máy chủ ngoài máy này phải dùng https:// "
+                   "(http:// chỉ cho localhost / 127.0.0.1 / [::1]).")
+
+
 def supervise(events: list[dict], state: dict, provider: str, model: str,
               base_url: str | None, timeout: float, credentials_only: bool = False,
               deadline_s: float = SUPERVISE_DEADLINE_DEFAULT_S) -> dict:
@@ -2296,6 +2309,8 @@ def supervise(events: list[dict], state: dict, provider: str, model: str,
     The loop runs under a monotonic deadline of `deadline_s`; when it stops early
     (deadline or iteration cap) the actions already recorded are still returned,
     and with none recorded the stop is an error (exit 3)."""
+    if state["ai_mode"] == "act" and provider == "openai_compatible":
+        refuse_unsafe_act_base_url(base_url or "")   # F6, before anything is built or sent
     ts = build_supervise_toolset(events, state)
     ts.deadline_at = _now() + deadline_s
     try:

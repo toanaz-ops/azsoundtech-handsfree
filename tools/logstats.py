@@ -30,6 +30,7 @@ def load(path: Path) -> list[dict]:
 
 AUTHORS = ("detector", "human", "network", "llm")          # log schema 4 `author` values
 AI_EVENTS = ("ai_mode", "ai_call", "ai_proposal", "ai_decision")   # log schema 4 event kinds
+AI_ASSIST_VALUES = ("memory", "reclamp")   # log schema 4 `ai_assist`: the depth of this line was earned by an AI apply and handed back by the room memory (notch_set) / a reclamp (notch_retune)
 NN_ASSIST_VALUES = ("depth", "memory")   # log schema 4 `nn_assist`: network deepened the start / start came from a network-earned memory entry
 
 
@@ -84,8 +85,12 @@ def summarise(events: list[dict]) -> dict:
                  # counts as a detector placement, but that starting depth is not
                  # the detector's own loop-gain evidence, so detector_deepest_db
                  # begins empty and fills only from a detector-authored retune.
-                 "nn_assist": e.get("nn_assist")}
-            if n["nn_assist"] in NN_ASSIST_VALUES:
+                 "nn_assist": e.get("nn_assist"),
+                 # phase review F3: the starting depth was handed back by a room-memory
+                 # entry an AI apply (retuneNotch) earned. Same treatment as nn_assist: it
+                 # is not the detector's own loop-gain evidence.
+                 "ai_assist": e.get("ai_assist")}
+            if n["nn_assist"] in NN_ASSIST_VALUES or n["ai_assist"] in AI_ASSIST_VALUES:
                 n["detector_deepest_db"] = None
             if "nid" in e:
                 n["nid"] = e["nid"]
@@ -119,6 +124,7 @@ def summarise(events: list[dict]) -> dict:
                     if n["deepest_db"] is None or float(d) < float(n["deepest_db"]):
                         n["deepest_db"] = d
                     if (effective_author(e, n["origin"]) == "detector"
+                            and e.get("ai_assist") not in AI_ASSIST_VALUES   # F3: a reclamp back to a depth the AI earned
                             and (n["detector_deepest_db"] is None
                                  or float(d) < float(n["detector_deepest_db"]))):
                         n["detector_deepest_db"] = d
