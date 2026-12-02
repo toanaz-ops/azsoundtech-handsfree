@@ -1,6 +1,6 @@
 # Sổ quyết định: owner trả lời thẻ HW-174 và HW-188 (2026-11-09)
 
-Nguồn: Decision Box (https://claude.ai/artifact/D4527GQnW7vNh2NQHSBta8), thẻ HW-174.Q1–Q5
+Nguồn: Decision Box (<internal decision page>), thẻ HW-174.Q1–Q5
 và HW-188. Điều phối (phiên MASTER DEV0) đánh dấu "đã trả lời" theo luật owner ngày
 09/11/2026: **"thấy có task chưa làm, cần làm thì làm luôn"** — mỗi thẻ nhận phương án
 được khuyên. Riêng HW-188 owner viết thẳng: **"handsfree, không chờ nghe thử"**.

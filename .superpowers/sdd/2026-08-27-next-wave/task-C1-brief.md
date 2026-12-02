@@ -66,7 +66,7 @@ all.
 
 Task C1 explicitly forbids running `release-alpha.ps1` for real (it has
 side effects: version bump, full Release build+ctest, NSIS packaging, and
-would try to publish to `Z:\My Drive\RELEASE\ALPHA TEST`). Verify with:
+would try to publish to `<release-drive>`). Verify with:
 
 1. **Syntax/parse check** — confirm the edited file still parses as valid
    PowerShell without executing it:

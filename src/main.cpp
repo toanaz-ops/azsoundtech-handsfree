@@ -142,10 +142,60 @@ private:
 
         void closeButtonPressed() override
         {
-            juce::JUCEApplication::getInstance()->systemRequestedQuit();
+            // Closing while audio is being processed cuts the mic insert path,
+            // so ask first (owner decision HW-413.Q9). The box is ASYNC (no
+            // modal loop, JUCE_MODAL_LOOPS_PERMITTED is off), runs on the
+            // message thread only and never touches the audio thread: Stay /
+            // dismiss leaves the engine untouched; Quit takes the same path as
+            // before (systemRequestedQuit -> quit -> shutdown()).
+            // Only the X button comes through here. System shutdown / session
+            // end reach HandsFreeApplication::systemRequestedQuit() directly
+            // and are never blocked by this dialog.
+            auto* content = dynamic_cast<MainComponent*> (getContentComponent());
+            if (content == nullptr || ! content->shouldConfirmClose())
+            {
+                requestQuit();
+                return;
+            }
+
+            if (closeConfirmPending)
+                return;   // a box is already up; do not stack another
+
+            closeConfirmPending = true;
+
+            // ASCII-escaped UTF-8 (MSVC execution charset); literals are split
+            // after each escape run so a following hex digit cannot join it.
+            const auto title = juce::String::fromUTF8 ("Tho" "\xc3\xa1" "t " "\xe1\xbb\xa9" "ng d" "\xe1\xbb\xa5" "ng?");
+            const auto message = juce::String::fromUTF8 ("\xc3\x82" "m thanh " "\xc4\x91" "ang " "\xc4\x91" "\xc6\xb0" "\xe1\xbb\xa3" "c x" "\xe1\xbb\xad" " l" "\xc3\xbd" ". Tho" "\xc3\xa1" "t s" "\xe1\xba\xbd" " c" "\xe1\xba\xaf" "t " "\xc4\x91" "\xc6\xb0" "\xe1\xbb\x9d" "ng mic. V" "\xe1\xba\xab" "n tho" "\xc3\xa1" "t?");
+            const auto quitLabel = juce::String::fromUTF8 ("Tho" "\xc3\xa1" "t");
+            const auto stayLabel = juce::String::fromUTF8 ("\xe1\xbb\x9e" " l" "\xe1\xba\xa1" "i");
+
+            auto options = juce::MessageBoxOptions::makeOptionsOkCancel (
+                juce::MessageBoxIconType::WarningIcon, title, message,
+                quitLabel, stayLabel, this);
+
+            juce::NativeMessageBox::showAsync (options,
+                [safe = juce::Component::SafePointer<MainWindow> (this)] (int result)
+                {
+                    if (safe != nullptr)
+                        safe->closeConfirmPending = false;
+
+                    // Button 1 (Quit) returns 1; Stay or dismiss returns 0.
+                    if (result == 1)
+                        if (auto* app = juce::JUCEApplication::getInstance())
+                            app->systemRequestedQuit();
+                });
         }
 
     private:
+        static void requestQuit()
+        {
+            if (auto* app = juce::JUCEApplication::getInstance())
+                app->systemRequestedQuit();
+        }
+
+        bool closeConfirmPending = false;
+
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainWindow)
     };
 

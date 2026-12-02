@@ -231,4 +231,4 @@ was already gone and was not recreated. `git status` is clean.
    carried 1.1.0. Anything grepping the commit for the version resolution will
    not find it — it is recorded in the commit message only.
 6. The release script has NOT been run; nothing was packaged or dropped to
-   `Z:\My Drive\RELEASE\ALPHA TEST`, and nothing was pushed.
+   `<release-drive>`, and nothing was pushed.

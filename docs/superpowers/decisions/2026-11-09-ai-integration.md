@@ -233,7 +233,7 @@ này bị từ chối khi có khoá sẽ gửi đi (khoá không đi dạng ch�
 
 ## Q16 — Các điểm chốt tạm, khoá thử, và thời điểm làm lane C1
 
-Hỏi qua trang quyết định (https://claude.ai/artifact/FATBschBPYtkNChuK9Jj8A) và trong chat. Ba câu
+Hỏi qua trang quyết định (<internal decision page>) và trong chat. Ba câu
 gộp: (a) giữ hay đổi Q7–Q10, Q12–Q14; (b) thử lượt hỏi AI thật bằng khoá nào; (c) lane C1 (mạng
 neuron trên luồng detector) làm khi nào.
 

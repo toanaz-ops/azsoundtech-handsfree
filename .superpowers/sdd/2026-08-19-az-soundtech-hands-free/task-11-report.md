@@ -95,7 +95,7 @@ The app target produced `AZ Soundtech Hands-free.exe` (7,622,144 bytes).
    ```
    That is the Windows `MAX_PATH` (260 char) limit; the generated tlog path is
    ~250 characters before JUCE adds its own nesting. I used
-   `C:/Users/id_az/AppData/Local/Temp/t11` instead. This still satisfies the
+   `C:/Users/<user>/AppData/Local/Temp/t11` instead. This still satisfies the
    actual requirement — an isolated directory, never the repo's `build/`.
 
 2. **Test 2 asserts the defect instead of the brief's numbers.** The brief asks
@@ -417,7 +417,7 @@ raised for v2.
 
 ## Build and test
 
-Built at `C:/Users/id_az/AppData/Local/Temp/t11` (the repo `build/` was not
+Built at `C:/Users/<user>/AppData/Local/Temp/t11` (the repo `build/` was not
 used; the scratchpad path still hits Windows MAX_PATH under MSVC FileTracker).
 Full `ctest -C Debug`:
 

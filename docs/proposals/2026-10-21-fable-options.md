@@ -8,7 +8,7 @@ Model: claude-fable-5-1 (read-only). Giới hạn đo: phiên này không có Ba
 
 **Release / version**
 - Version nguồn: `project(HandsFree VERSION 1.3.0)` — `CMakeLists.txt:3`. README vẫn nói "1.1.3 (1.2.0 in alpha gate)" — `README.md:10-11` (drift, audit đã ghi).
-- Bản alpha mới nhất tới tester: **1.3.0**, 2026-09-17, gate 714/714, SHA `C844186E…`, `Z:\My Drive\RELEASE\ALPHA TEST` — `docs/release-notes/1.3.0-alpha.md:3-7`, `installer/TESTER-NOTES.md:3-4`. Header TESTER-NOTES dòng 4-5 bị ghi đè lệch câu (" tới khi owner duyệt**" đứng mồ côi) — drift nhỏ.
+- Bản alpha mới nhất tới tester: **1.3.0**, 2026-09-17, gate 714/714, SHA `C844186E…`, `<release-drive>` — `docs/release-notes/1.3.0-alpha.md:3-7`, `installer/TESTER-NOTES.md:3-4`. Header TESTER-NOTES dòng 4-5 bị ghi đè lệch câu (" tới khi owner duyệt**" đứng mồ côi) — drift nhỏ.
 - `origin/main` local = `f2cc11e`, fetch gần nhất ~20/10/2026 — `.git/logs/refs/remotes/origin/main:23`. Lần release cuối bump qua PR #5 — `shared/handoff/handoff-20260915-project005-github-workflow-lane-m.md:19`.
 - `docs/release-notes/1.4.0-alpha.md` **không tồn tại trên main worktree** (glob `docs/release-notes/` chỉ tới 1.3.0); nó chỉ sống trên nhánh PR (`docs/release-1.4.0-notes` trong `.git/refs/remotes/origin/`), và **mọi PR fix/* đều stack lên hunk `@@ -34,6` của file đó** — verdict:14.
 

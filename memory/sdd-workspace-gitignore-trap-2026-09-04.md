@@ -33,7 +33,7 @@ defaults, and the tool wins by default because it runs after you.
 workspace, and check again if you called `sdd-workspace` / `task-brief`
 / `review-package` again afterward — they will silently recreate it. Do
 not try to "fix" the skill script itself (it's shared, versioned
-tooling outside this repo, `C:\Users\id_az\.claude\plugins\cache\...`)
+tooling outside this repo, `C:\Users\<user>\.claude\plugins\cache\...`)
 — just remember to delete its output here every time. See
 [[docs-drift-audit]] for the sibling lesson about this same session
 (the openspec/ near-miss) — both are "a generic assumption silently

@@ -282,7 +282,7 @@ test you are guessing about.
 ## Build and test
 
 Use your own build directory so you do not race other agents:
-`C:/Users/id_az/AppData/Local/Temp/claude/D--DEV-CAVE-EP3-PROJECT005-AZ-handsfree/2dded5f4-ffa2-42a0-b637-e29e82dd0995/scratchpad/build-fixpass1`
+`C:/Users/<user>/AppData/Local/Temp/claude/D--DEV-CAVE-EP3-PROJECT005-AZ-handsfree/2dded5f4-ffa2-42a0-b637-e29e82dd0995/scratchpad/build-fixpass1`
 
 `python` is available; `numpy` is NOT — use `math`/`cmath`.
 

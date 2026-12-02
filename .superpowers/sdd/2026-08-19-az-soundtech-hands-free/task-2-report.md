@@ -75,7 +75,7 @@ git submodule add https://github.com/juce-framework/JUCE.git external/JUCE
 **Commit:**
 ```
 commit 69d61e5b72e95aee586975a7006adcba34216edc
-Author: ToanAZ <toanaz@gmail.com>
+Author: ToanAZ <<owner-email>>
 Date:   Thu Aug 20 00:41:56 2026 +0700
 
     feat: integrate JUCE and ASIO SDK

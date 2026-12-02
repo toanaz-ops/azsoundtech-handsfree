@@ -90,6 +90,10 @@ public:
     // before anything is opened.
     void startAudio();
 
+    // True when closing the window would cut live audio: engine running AND
+    // mode not Bypass (policy in app/CloseGuard.h). Message thread only.
+    bool shouldConfirmClose() const;
+
     // Route a mode request to the engine. Named rather than inlined into the
     // ModeBar lambda because Soundcheck will have to do more here once the
     // detector exists.

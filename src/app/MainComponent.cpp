@@ -1,5 +1,6 @@
 #include "app/MainComponent.h"
 
+#include "app/CloseGuard.h"
 #include "app/EmbeddedClassifier.h"
 #include "app/PresetFirstRun.h"
 #include "app/PresetManager.h"
@@ -2133,6 +2134,11 @@ void MainComponent::startWorkersIfEngineRunning()
     // arm() refuses outright while the engine is not running, so there is
     // nothing for it to poll before this point. start() is idempotent.
     soundcheck_.start();
+}
+
+bool MainComponent::shouldConfirmClose() const
+{
+    return ::shouldConfirmClose (engine_.isRunning(), engine_.getMode());
 }
 
 void MainComponent::startAudio()

@@ -49,6 +49,7 @@ add_executable(HandsFreeTests
     test_soundcheckcontroller.cpp
     test_hostsettings.cpp
     test_windowfit.cpp
+    test_closeguard.cpp
     test_appsettings.cpp
     test_dumbstatus.cpp
     test_lane_u_wiring.cpp
