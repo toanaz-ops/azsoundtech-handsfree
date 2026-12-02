@@ -16,6 +16,8 @@
 #include <juce_core/juce_core.h>
 
 #include <array>
+#include <cmath>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -45,9 +47,28 @@ public:
         std::array<float, kNearBins> nearMags {};   // linear magnitudes, bins -5..+5
     };
 
+    // Lane C2: what the model is allowed to do with its score. Shadow = score and
+    // log, nothing else (every model today). Assist = the network may deepen a
+    // detector placement's starting depth (NotchController::setNetworkActs). The
+    // weights file carries `"authority": "shadow"|"assist"` and `"assist_threshold"`;
+    // ONLY tools/nn/export_assist.py (behind `gate.py --for assist`) writes assist.
+    // Anything missing, misspelt, NaN or out of range is Shadow: this class never
+    // grants more than the file plainly and validly asks for.
+    enum class Authority : std::uint8_t { Shadow, Assist };
+    // The accepted assist_threshold range, in step with tools/nn/gate.py
+    // ASSIST_MIN_THRESHOLD / ASSIST_MAX_THRESHOLD.
+    static constexpr float kMinAssistThreshold = 0.5f;
+    static constexpr float kMaxAssistThreshold = 1.0f;
+    [[nodiscard]] static bool isValidAssistThreshold (float t) noexcept
+    {
+        return std::isfinite (t) && t >= kMinAssistThreshold && t <= kMaxAssistThreshold;
+    }
+
     // Everything a weights file carries. Dense layers are [out][in] row-major.
     struct Weights
     {
+        Authority authority = Authority::Shadow;
+        float assistThreshold = 0.0f;   // meaningful only with Authority::Assist
         int featureSet = 0;
         juce::String modelName;
         std::array<float, kNumFeatures> inputOffset {};
@@ -80,6 +101,14 @@ public:
 
     bool isLoaded() const noexcept;
     const juce::String& modelName() const noexcept;
+
+    // Lane C2. Shadow whenever unloaded. assistThreshold() is 0 unless authority()
+    // is Assist, and then lies in [kMinAssistThreshold, kMaxAssistThreshold]. Read
+    // on the message thread only (never from the detector thread: the detector
+    // reads the controller's own atomic).
+    Authority authority() const noexcept;
+    float assistThreshold() const noexcept;
+    [[nodiscard]] bool mayAssist() const noexcept { return isLoaded() && authority() == Authority::Assist; }
 
     // The only call that may run on the detector thread: no allocation, no
     // lock, no logging, no exception. nullopt when unloaded, when ANY raw field
