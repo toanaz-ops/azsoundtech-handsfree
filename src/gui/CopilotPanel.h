@@ -82,9 +82,11 @@ public:
     std::function<void()> onCancelAsk;
 
     // --- Lane L3a: the AI mode switch, the supervisor chip and the proposals ---
-    // The panel only DISPLAYS these. MainComponent owns the mode and the
-    // supervisor and pushes their state in; nothing here sets, retunes, holds or
-    // clears a notch. In L3a the TU LAI segment and every APPLY button are disabled.
+    // The panel only DISPLAYS these and reports clicks. MainComponent owns the mode
+    // and the supervisor and pushes their state in; nothing here sets, retunes,
+    // holds or clears a notch. The TU LAI segment stays disabled until lane L3c.
+    // Lane L3b: APPLY / UNDO buttons act on IDS (never on row indices) and call the
+    // callbacks below; a row that vanished between paint and click is a no-op.
 
     /** Which segment is lit. Act is not selectable in this phase, so it shows as Suggest. */
     void setAiMode (AiMode mode);
@@ -93,13 +95,29 @@ public:
     /** The chip text under the mode switch; empty hides the chip. */
     void setSupervisorStatus (const juce::String& text);
 
-    /** Rebuilds the proposal rows. An empty list hides the section. */
-    void setProposals (const std::vector<ShownProposal>& proposals);
+    /** Rebuilds the proposal rows. An empty list hides the section. `verdicts` says, per
+        proposal id, whether APPLY would be refused right now (AiSupervisor::applyVerdicts()):
+        a refused row greys its APPLY button and shows the fixed sentence of the refusal;
+        a row with no verdict stays disabled (nothing is known about it). */
+    void setProposals (const std::vector<ShownProposal>& proposals,
+                       const std::vector<AiSupervisor::ApplyVerdict>& verdicts = {});
+
+    /** Lane L3b: the undo ledger (AiSupervisor::aiLedger(), oldest first; shown newest first).
+        An empty ledger hides the section. */
+    void setLedger (const std::vector<AiLedgerEntry>& entries);
+
+    /** Lane L3b: one fixed sentence that replaces the status line for a few seconds (the
+        outcome of the last click). `warning` paints it in the warn colour. Empty clears it. */
+    void setNotice (const juce::String& text, bool warning);
 
     /** User picked a selectable segment (Off / Shadow / Suggest). */
     std::function<void (AiMode)> onAiModeSelected;
     std::function<void (std::uint32_t)> onDismissProposal;   // one row's BO
     std::function<void()> onDismissAllProposals;             // BO HET
+    // Lane L3b. Message thread, synchronous; the ids are ShownProposal::id / AiLedgerEntry::id.
+    std::function<void (std::uint32_t)> onApplyProposal;     // one row's AP DUNG
+    std::function<void (std::uint32_t)> onUndoEntry;         // one ledger row's HOAN TAC
+    std::function<void()> onUndoAll;                         // HOAN TAC HET AI
 
     // Fixed texts and sentences: ONE definition the panel paints and the tests assert.
     static juce::String modeLabel (AiMode mode);
@@ -107,7 +125,21 @@ public:
     static juce::String reasonText (AiProposal::Reason reason);    // empty for the no_action reasons
     static juce::String proposalSentence (const ShownProposal& proposal);
     static juce::String actNoteText();        // "TU LAI: ban sau", beside the switch
-    static juce::String proposalsSuffixText();   // "chi xem o ban nay", after the DE XUAT caption
+    // Lane L3b: ONE definition of every fixed sentence; the tests loop over the enumerators.
+    static juce::String refusalText (AiRefusal refusal);                        // why APPLY is refused
+    static juce::String controllerStatusText (NotchController::AiApplyStatus status);   // the controller's own "no" (empty for Ok)
+    static juce::String entryStateText (AiEntryState state);
+    static juce::String entrySentence (const AiLedgerEntry& entry);             // what the entry did, without its state
+    static juce::String appliedNoticeText();
+    static juce::String undoneNoticeText();
+    static juce::String undoneManyNoticeText (int count);
+    static juce::String nothingToUndoNoticeText();
+    static juce::String ringingNoticeText();                                    // D7: undone while the bin was ringing
+    static juce::String undoFailedNoticeText();
+    static juce::String notAppliedNoticeText();                                 // neither a refusal nor a status was given
+    static juce::String undoLabel();
+    static juce::String undoAllLabel();
+    static juce::String ledgerCaption();
 
     // Geometry shared with MainComponent's layout and the tests.
     static constexpr int kCaptionHeight = 26;
@@ -117,6 +149,8 @@ public:
     static constexpr int kMinListHeight = 78;   // room for about two short rows (it scrolls)
     static constexpr int kAskHeight     = 34;   // ask row: 22 px controls + padding
     static constexpr int kProposalHeadingHeight = 22;
+    static constexpr int kLedgerHeadingHeight   = 22;
+    static constexpr int kLedgerMaxContentHeight = 104;   // the ledger list scrolls beyond about three rows
     // The WIDE header keeps the switch in the caption row, so the minimum height
     // is the one the panel had before lane L3a plus its one-line explainer, taken
     // out of the list (which scrolls). The panel is not hidden on a window that
@@ -160,17 +194,38 @@ public:
     [[nodiscard]] juce::Rectangle<int> getChipBoundsForTest() const { return chipBounds_; }
     [[nodiscard]] juce::Rectangle<int> getActNoteBoundsForTest() const { return actNoteBounds_; }
 
+    // Lane L3b test accessors.
+    [[nodiscard]] juce::String getProposalRefusalSentenceForTest (int row) const;   // empty when APPLY is enabled
+    [[nodiscard]] int getLedgerRowCountForTest() const;
+    [[nodiscard]] juce::String getLedgerSentenceForTest (int row) const;            // the sentence AND the state label
+    [[nodiscard]] std::uint32_t getLedgerRowIdForTest (int row) const;
+    [[nodiscard]] juce::TextButton* getUndoButtonForTest (int row);                 // null when the row has none (not Applied)
+    [[nodiscard]] juce::TextButton& getUndoAllButtonForTest() { return undoAllButton_; }
+    [[nodiscard]] juce::Rectangle<int> getLedgerBoundsForTest() const { return ledgerArea_; }
+    [[nodiscard]] juce::Rectangle<int> getLedgerListBoundsForTest() const { return ledgerViewport_.getBounds(); }
+    [[nodiscard]] SegmentedControl& getListTabsForTest() { return listTabs_; }
+    [[nodiscard]] int getActiveTabForTest() const noexcept { return activeTab_; }
+    [[nodiscard]] juce::Rectangle<int> getHeadingBoundsForTest() const { return proposalsHeadingBounds_; }
+    [[nodiscard]] juce::Rectangle<int> getProposalsListBoundsForTest() const { return proposalsViewport_.getBounds(); }
+    [[nodiscard]] juce::String getNoticeTextForTest() const { return noticeText_; }
+    [[nodiscard]] bool isNoticeWarningForTest() const noexcept { return noticeWarning_; }
+    [[nodiscard]] juce::Rectangle<int> getStatusTextBoundsForTest() const { return statusTextBounds_; }
+
     void paint (juce::Graphics&) override;
     void resized() override;
 
 private:
     class ListContent;
     class ProposalsContent;
+    class LedgerContent;
+    class NoticeTimer;
 
     void refreshStatus();
     void layoutList();
     void reflectAiMode();
     void layoutChip();
+    void chooseTab();
+    void refreshLayoutAfterListChange();
     void submitQuestion();
     void setBlock (const juce::String& text, const juce::String& footer, juce::Colour colour);
 
@@ -199,6 +254,21 @@ private:
     juce::TextButton dismissAllButton_;
     juce::Viewport proposalsViewport_;
     std::unique_ptr<ProposalsContent> proposalsContent_;
+
+    // Lane L3b.
+    // The proposals and the ledger SHARE one list area (the panel is short: 68 px of list at 1440x920),
+    // chosen by a two-segment switch in the heading row. `activeTab_`: 0 = proposals, 1 = ledger.
+    juce::Rectangle<int> ledgerArea_;
+    juce::TextButton undoAllButton_;
+    juce::Viewport ledgerViewport_;
+    std::unique_ptr<LedgerContent> ledgerContent_;
+    SegmentedControl listTabs_;
+    int activeTab_ = 0;
+    bool userPickedTab_ = false;
+    bool actionable_ = false;   // proposals or ledger entries exist: the explainer line gives its row up
+    juce::String noticeText_;
+    bool noticeWarning_ = false;
+    std::unique_ptr<NoticeTimer> noticeTimer_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CopilotPanel)
 };

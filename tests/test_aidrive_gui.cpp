@@ -2,8 +2,9 @@
 // supervisor chip, the proposal rows, the BY column of the notch table and the
 // authorship / ghost marks on the spectrum chart.
 //
-// PHASE L3a CHANGES THE AUDIO BY EXACTLY 0 dB: every test here that clicks BO
-// or APPLY also proves that no notch event or command was produced.
+// PHASE L3a CHANGES THE AUDIO BY EXACTLY 0 dB: every L3a test here that clicks BO
+// proves that no notch event or command was produced. (Lane L3b, at the end of the
+// file, is the part that lets a person's click change a notch.)
 //
 // Same headless rules as the sibling GUI tests (memory/gui-console-lessons):
 // no message loop, resized() driven by hand, buttons driven through onClick().
@@ -156,7 +157,7 @@ TEST (AiDriveSwitch, ExplainerLineFollowsTheSelection)
                u ("M\xe1\xba\xa1ng n\xc6\xa1-ron ch\xe1\xba\xa5m \xc4\x91i\xe1\xbb\x83m v\xc3\xa0 ghi log. Kh\xc3\xb4ng \xc4\x91\xe1\xbb\x95i g\xc3\xac tr\xc3\xaan notch."));
     panel.setAiMode (AiMode::Suggest);
     EXPECT_EQ (panel.getExplainerTextForTest(),
-               u ("AI t\xe1\xbb\xb1 xem bu\xe1\xbb\x95i di\xe1\xbb\x85n khi c\xc3\xb3 s\xe1\xbb\xb1 ki\xe1\xbb\x87n, t\xe1\xbb\x91i \xc4\x91" "a 12 l\xc6\xb0\xe1\xbb\xa3t/gi\xe1\xbb\x9d, d\xc3\xb9ng kho\xc3\xa1 c\xe1\xbb\xa7" "a b\xe1\xba\xa1n. Ch\xe1\xbb\x89 \xc4\x91\xe1\xbb\x81 xu\xe1\xba\xa5t."));
+               u ("AI t\xe1\xbb\xb1 xem bu\xe1\xbb\x95i di\xe1\xbb\x85n khi c\xc3\xb3 s\xe1\xbb\xb1 ki\xe1\xbb\x87n, t\xe1\xbb\x91i \xc4\x91" "a 12 l\xc6\xb0\xe1\xbb\xa3t/gi\xe1\xbb\x9d, d\xc3\xb9ng kho\xc3\xa1 c\xe1\xbb\xa7" "a b\xe1\xba\xa1n. Ch\xe1\xbb\x89 \xc4\x91\xe1\xbb\x81 xu\xe1\xba\xa5t: notch ch\xe1\xbb\x89 \xc4\x91\xe1\xbb\x95i khi b\xe1\xba\xa1n b\xe1\xba\xa5m \xc3\x81P D\xe1\xbb\xa4NG."));
 
     // No mojibake lead byte (U+00C3) and no decode failure (U+FFFD).
     for (const auto m : { AiMode::Off, AiMode::Shadow, AiMode::Suggest })
@@ -349,8 +350,7 @@ TEST (AiDriveProposals, RowsShowSentencesButtonsAndTheDismissAllControl)
         ASSERT_NE (panel.getDismissButtonForTest (row), nullptr);
         EXPECT_EQ (panel.getApplyButtonForTest (row)->getButtonText(), u ("\xc3\x81P D\xe1\xbb\xa4NG"));
         EXPECT_EQ (panel.getDismissButtonForTest (row)->getButtonText(), u ("B\xe1\xbb\x8e"));
-        EXPECT_FALSE (panel.getApplyButtonForTest (row)->isEnabled());
-        EXPECT_EQ (gui::CopilotPanel::proposalsSuffixText(), u ("ch\xe1\xbb\x89 xem \xe1\xbb\x9f b\xe1\xba\xa3n n\xc3\xa0y"));
+        EXPECT_FALSE (panel.getApplyButtonForTest (row)->isEnabled()) << "no verdict was given: nothing is known, so it stays disabled";
         EXPECT_TRUE (panel.getDismissButtonForTest (row)->isEnabled());
     }
     EXPECT_EQ (panel.getApplyButtonForTest (2), nullptr);
@@ -405,7 +405,9 @@ TEST (AiDriveProposals, DismissRemovesExactlyThatProposalAndTouchesNoNotch)
     const int eventsBefore = controller->pendingEventsForTest();
     const double depthBefore = controller->depthDbForTest (0, 0);
 
-    // APPLY: disabled, and driving it does nothing at all.
+    // APPLY: the staged proposals carry no verdict the supervisor could accept (the notch is
+    // not in a published snapshot and is Manual-origin), so it is disabled, and driving it
+    // does nothing at all.
     auto* apply = panel.getApplyButtonForTest (0);
     ASSERT_NE (apply, nullptr);
     EXPECT_FALSE (apply->isEnabled());
@@ -1008,4 +1010,640 @@ TEST (NetworkActWiring, AnAssistModelArmsOnlyInActAndAutoAndNotWhileMeasuring)
     app.loadNetworkModelForTest ([] (juce::String& error) { return makeEmbeddedCandidateClassifier (error); });
     EXPECT_EQ (app.networkAuthorityForTest(), CandidateClassifier::Authority::Shadow);
     EXPECT_FALSE (anyControllerArmed (app));
+}
+
+//==============================================================================
+// LANE L3b, part 2: APPLY and UNDO from the console.
+//
+// The audio changes ONLY when a person presses APPLY / HOAN TAC, through
+// AiSupervisor::applyShownProposal / undoAiEntry / undoAllAi, within the part-1
+// limits. These tests drive the real buttons through onClick() (triggerClick() is
+// asynchronous and the headless suite pumps no message loop).
+
+// ---- fixed sentences: every enumerator has one ----------------------------
+TEST (AiApplyText, EveryRefusalEnumeratorHasAFixedVietnameseSentence)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    std::set<juce::String> seen;
+    int refusals = 0;
+    for (int v = 0; v < 64; ++v)
+    {
+        const auto r = (AiRefusal) v;
+        if (juce::String (aiRefusalName (r)) == "unknown_nid" && r != AiRefusal::UnknownNid)
+            continue;   // beyond the last enumerator: aiRefusalName's fallback
+        ++refusals;
+        const auto text = gui::CopilotPanel::refusalText (r);
+        EXPECT_TRUE (text.isNotEmpty()) << "refusal " << aiRefusalName (r) << " has no sentence";
+        EXPECT_FALSE (text.containsChar ((juce::juce_wchar) 0x00c3)) << "mojibake lead byte in " << aiRefusalName (r);
+        EXPECT_FALSE (text.containsChar ((juce::juce_wchar) 0xfffd));
+        EXPECT_TRUE (seen.insert (text).second) << "two refusals share a sentence: " << aiRefusalName (r);
+    }
+    EXPECT_EQ (refusals, 18) << "AiRefusal grew: give the new value a sentence";
+}
+
+TEST (AiApplyText, EveryControllerStatusAndEntryStateHasAFixedSentence)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    using S = NotchController::AiApplyStatus;
+    int statuses = 0;
+    for (int v = 0; v < 64; ++v)
+    {
+        const auto s = (S) v;
+        if (juce::String (NotchController::aiApplyStatusName (s)) == "rejected" && s != S::Rejected)
+            continue;
+        ++statuses;
+        const auto text = gui::CopilotPanel::controllerStatusText (s);
+        if (s == S::Ok)
+            EXPECT_TRUE (text.isEmpty());
+        else
+            EXPECT_TRUE (text.isNotEmpty()) << "status " << NotchController::aiApplyStatusName (s) << " has no sentence";
+        EXPECT_FALSE (text.containsChar ((juce::juce_wchar) 0x00c3));
+        EXPECT_FALSE (text.containsChar ((juce::juce_wchar) 0xfffd));
+    }
+    EXPECT_EQ (statuses, 14) << "NotchController::AiApplyStatus grew: give the new value a sentence";
+
+    int states = 0;
+    std::set<juce::String> labels;
+    for (int v = 0; v < 16; ++v)
+    {
+        const auto s = (AiEntryState) v;
+        if (juce::String (aiEntryStateName (s)) == "applied" && s != AiEntryState::Applied)
+            continue;
+        ++states;
+        const auto text = gui::CopilotPanel::entryStateText (s);
+        EXPECT_TRUE (text.isNotEmpty()) << "entry state " << aiEntryStateName (s) << " has no label";
+        EXPECT_FALSE (text.containsChar ((juce::juce_wchar) 0xfffd));
+        EXPECT_TRUE (labels.insert (text).second);
+    }
+    EXPECT_EQ (states, 4) << "AiEntryState grew: give the new state a label";
+
+    // The notices and labels are non-empty, valid UTF-8 text.
+    for (const auto& t : { gui::CopilotPanel::appliedNoticeText(), gui::CopilotPanel::undoneNoticeText(),
+                           gui::CopilotPanel::undoneManyNoticeText (3), gui::CopilotPanel::nothingToUndoNoticeText(),
+                           gui::CopilotPanel::ringingNoticeText(), gui::CopilotPanel::undoFailedNoticeText(),
+                           gui::CopilotPanel::notAppliedNoticeText(), gui::CopilotPanel::undoLabel(),
+                           gui::CopilotPanel::undoAllLabel() })
+    {
+        EXPECT_TRUE (t.isNotEmpty());
+        EXPECT_FALSE (t.containsChar ((juce::juce_wchar) 0x00c3));
+        EXPECT_FALSE (t.containsChar ((juce::juce_wchar) 0xfffd));
+    }
+    EXPECT_EQ (gui::CopilotPanel::undoLabel(), u ("HO\xc3\x80N T\xc3\x81" "C"));
+    EXPECT_EQ (gui::CopilotPanel::undoAllLabel(), u ("HO\xc3\x80N T\xc3\x81" "C H\xe1\xba\xbeT AI"));
+    EXPECT_EQ (gui::CopilotPanel::ledgerCaption(), u ("\xc4\x90\xc3\x83 \xc3\x81P D\xe1\xbb\xa4NG"));
+}
+
+TEST (AiApplyText, LedgerSentencesComeFromTypedFieldsOnly)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    AiLedgerEntry e;
+    e.proposal.expectHz = 247.0f;
+    e.proposal.tool = AiProposal::Tool::Deepen;
+    e.fromDb = -6.0;
+    e.toDb = -12.0;
+    const auto deepen = gui::CopilotPanel::entrySentence (e);
+    EXPECT_TRUE (deepen.contains ("247 Hz"));
+    EXPECT_TRUE (deepen.contains (minus() + "6")) << deepen;
+    EXPECT_TRUE (deepen.contains (minus() + "12")) << deepen;
+    EXPECT_TRUE (deepen.contains (juce::String::charToString ((juce::juce_wchar) 0x2192)));
+
+    e.proposal.tool = AiProposal::Tool::Hold;
+    e.proposal.holdSeconds = 90;
+    EXPECT_TRUE (gui::CopilotPanel::entrySentence (e).contains ("90 s"));
+    e.proposal.tool = AiProposal::Tool::Release;
+    EXPECT_TRUE (gui::CopilotPanel::entrySentence (e).contains ("247 Hz"));
+    e.proposal.tool = AiProposal::Tool::NoAction;
+    EXPECT_TRUE (gui::CopilotPanel::entrySentence (e).isEmpty());
+}
+
+// ---- the panel alone: rows keyed by id ------------------------------------
+namespace
+{
+AiLedgerEntry ledgerEntry (std::uint32_t id, AiEntryState state, double from = -6.0, double to = -12.0, float hz = 1000.0f)
+{
+    AiLedgerEntry e;
+    e.id = id;
+    e.state = state;
+    e.proposal.tool = AiProposal::Tool::Deepen;
+    e.proposal.expectHz = hz;
+    e.fromDb = from;
+    e.toDb = to;
+    return e;
+}
+
+AiSupervisor::ApplyVerdict verdict (std::uint32_t id, std::optional<AiRefusal> refusal = std::nullopt)
+{
+    AiSupervisor::ApplyVerdict v;
+    v.id = id;
+    v.refusal = refusal;
+    return v;
+}
+} // namespace
+
+TEST (AiApplyPanel, ApplyIsEnabledOnlyForAVerdictWithNoRefusalAndAGreyRowSaysWhy)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    gui::CopilotPanel panel;
+    layout (panel, 620, 460);
+    using Tool = AiProposal::Tool;
+    using Reason = AiProposal::Reason;
+    const std::vector<ShownProposal> list { proposal (1, Tool::Deepen, Reason::RecurringAtFrequency, 247.0f, -18.0f),
+                                            proposal (2, Tool::Hold, Reason::ShowInProgress, 1000.0f, 0.0f, 90),
+                                            proposal (3, Tool::Release, Reason::JudgedFalse, 1920.0f) };
+
+    panel.setProposals (list, { verdict (1), verdict (2, AiRefusal::StaleGeneration) });   // 3: no verdict at all
+    ASSERT_EQ (panel.getProposalRowCountForTest(), 3);
+    EXPECT_TRUE (panel.getApplyButtonForTest (0)->isEnabled());
+    EXPECT_TRUE (panel.getProposalRefusalSentenceForTest (0).isEmpty());
+    EXPECT_FALSE (panel.getApplyButtonForTest (1)->isEnabled());
+    EXPECT_EQ (panel.getProposalRefusalSentenceForTest (1), gui::CopilotPanel::refusalText (AiRefusal::StaleGeneration));
+    EXPECT_FALSE (panel.getApplyButtonForTest (2)->isEnabled()) << "no verdict = nothing known = disabled";
+
+    // The verdict flips in place: same rows, same buttons (a click is never lost to a rebuild).
+    auto* first = panel.getApplyButtonForTest (0);
+    panel.setProposals (list, { verdict (1, AiRefusal::RingRiskNotLow), verdict (2), verdict (3) });
+    EXPECT_EQ (panel.getApplyButtonForTest (0), first);
+    EXPECT_FALSE (panel.getApplyButtonForTest (0)->isEnabled());
+    EXPECT_EQ (panel.getProposalRefusalSentenceForTest (0), gui::CopilotPanel::refusalText (AiRefusal::RingRiskNotLow));
+    EXPECT_TRUE (panel.getApplyButtonForTest (1)->isEnabled());
+    EXPECT_TRUE (panel.getApplyButtonForTest (2)->isEnabled());
+}
+
+TEST (AiApplyPanel, ButtonsActOnIdsAndSurviveReordering)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    gui::CopilotPanel panel;
+    layout (panel, 620, 520);
+    using Tool = AiProposal::Tool;
+    using Reason = AiProposal::Reason;
+
+    std::vector<std::uint32_t> applied, undone, dismissed;
+    int undoAll = 0;
+    panel.onApplyProposal = [&] (std::uint32_t id) { applied.push_back (id); };
+    panel.onDismissProposal = [&] (std::uint32_t id) { dismissed.push_back (id); };
+    panel.onUndoEntry = [&] (std::uint32_t id) { undone.push_back (id); };
+    panel.onUndoAll = [&] { ++undoAll; };
+
+    const auto p1 = proposal (1, Tool::Deepen, Reason::RecurringAtFrequency, 247.0f, -18.0f);
+    const auto p2 = proposal (2, Tool::Hold, Reason::ShowInProgress, 1000.0f, 0.0f, 90);
+    panel.setProposals ({ p1, p2 }, { verdict (1), verdict (2) });
+    panel.getApplyButtonForTest (1)->onClick();
+    ASSERT_EQ (applied.size(), 1u);
+    EXPECT_EQ (applied[0], 2u);
+
+    // The same two proposals in the other order: row 0 is now id 2, and ITS button reports 2.
+    panel.setProposals ({ p2, p1 }, { verdict (1), verdict (2) });
+    panel.getApplyButtonForTest (0)->onClick();
+    panel.getDismissButtonForTest (0)->onClick();
+    EXPECT_EQ (applied.back(), 2u);
+    EXPECT_EQ (dismissed.back(), 2u);
+
+    // Ledger: shown newest first, each button reports the id of ITS entry.
+    panel.setLedger ({ ledgerEntry (1, AiEntryState::Applied), ledgerEntry (2, AiEntryState::Undone),
+                       ledgerEntry (3, AiEntryState::Applied) });
+    ASSERT_EQ (panel.getLedgerRowCountForTest(), 3);
+    EXPECT_EQ (panel.getLedgerRowIdForTest (0), 3u);
+    EXPECT_EQ (panel.getLedgerRowIdForTest (1), 2u);
+    EXPECT_EQ (panel.getLedgerRowIdForTest (2), 1u);
+    EXPECT_NE (panel.getUndoButtonForTest (0), nullptr);
+    EXPECT_EQ (panel.getUndoButtonForTest (1), nullptr) << "an undone entry has no HOAN TAC";
+    ASSERT_NE (panel.getUndoButtonForTest (2), nullptr);
+    panel.getUndoButtonForTest (2)->onClick();
+    panel.getUndoButtonForTest (0)->onClick();
+    ASSERT_EQ (undone.size(), 2u);
+    EXPECT_EQ (undone[0], 1u);
+    EXPECT_EQ (undone[1], 3u);
+
+    // A new entry arrives and one changes state: rows follow the ids, not the old positions.
+    panel.setLedger ({ ledgerEntry (1, AiEntryState::Undone), ledgerEntry (2, AiEntryState::Undone),
+                       ledgerEntry (3, AiEntryState::Applied), ledgerEntry (4, AiEntryState::Applied) });
+    EXPECT_EQ (panel.getLedgerRowIdForTest (0), 4u);
+    EXPECT_EQ (panel.getUndoButtonForTest (3), nullptr);
+    panel.getUndoButtonForTest (1)->onClick();   // id 3
+    EXPECT_EQ (undone.back(), 3u);
+
+    EXPECT_TRUE (panel.getUndoAllButtonForTest().isEnabled());
+    panel.getUndoAllButtonForTest().onClick();
+    EXPECT_EQ (undoAll, 1);
+    panel.setLedger ({ ledgerEntry (1, AiEntryState::Undone), ledgerEntry (2, AiEntryState::Superseded) });
+    EXPECT_FALSE (panel.getUndoAllButtonForTest().isEnabled()) << "nothing undoable: disabled";
+    panel.setLedger ({});
+    EXPECT_EQ (panel.getLedgerRowCountForTest(), 0);
+    EXPECT_TRUE (panel.getLedgerBoundsForTest().isEmpty());
+    EXPECT_FALSE (panel.getUndoAllButtonForTest().isVisible());
+}
+
+TEST (AiApplyPanel, TheNoticeReplacesTheStatusLineAndClears)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    gui::CopilotPanel panel;
+    layout (panel);
+    panel.setNotice (gui::CopilotPanel::ringingNoticeText(), true);
+    EXPECT_EQ (panel.getNoticeTextForTest(), gui::CopilotPanel::ringingNoticeText());
+    EXPECT_TRUE (panel.isNoticeWarningForTest());
+    // It paints (no crash, no assertion) and a click on the status area is harmless.
+    juce::Image image (juce::Image::ARGB, 620, 330, true);
+    juce::Graphics g (image);
+    panel.paint (g);
+    panel.setNotice ({}, false);
+    EXPECT_TRUE (panel.getNoticeTextForTest().isEmpty());
+}
+
+// ---- the whole console: the real supervisor, controller and buttons ---------
+namespace
+{
+// A MainComponent with two Detector-origin notches on slot 0 and a scripted launcher whose
+// valid result puts a deepen (notch A) and a hold (notch B) on the book through the
+// production path (onResult), exactly as the contract test above does.
+struct ApplyConsole
+{
+    MainComponent app;
+    ScriptedLauncher* launcher = nullptr;
+    NotchController* controller = nullptr;
+    juce::File dir;
+    double nextRung = 0.0;
+    std::int64_t nidA = 0, nidB = 0;
+
+    ApplyConsole()
+    {
+        dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                  .getChildFile ("aiapply-gui-" + juce::String (juce::Random::getSystemRandom().nextInt64()));
+        dir.createDirectory();
+        const auto logFile = dir.getChildFile ("session.jsonl");
+        logFile.replaceWithText ("{}\n");
+
+        auto owned = std::make_unique<ScriptedLauncher>();
+        launcher = owned.get();
+        app.setAiLauncherForTest (std::move (owned));
+        app.setAiUsableForTest (true);
+        app.setAiLogFileForTest (logFile);
+        app.setAiMode (AiMode::Suggest);
+        app.aiSupervisor().skipStartupGapForTest();
+        app.requestMode (AudioEngine::Mode::Auto);
+
+        controller = app.getNotchControllerForTest (0);
+        controller->setRingRiskOverrideForTest (std::make_pair (true, 0.0f));
+        // Placed BY the detector (Author::Detector, Origin::Detector): the only notches the AI may touch.
+        controller->setNotchAuthoredForTest (0, 0, 1000.0, 30.0, -6.0, Author::Detector);
+        controller->setNotchAuthoredForTest (0, 1, 2000.0, 30.0, -6.0, Author::Detector);
+        publishSnapshot (app, *controller);
+    }
+    ~ApplyConsole() { dir.deleteRecursively(); }
+
+    // Delivers a call whose answer is `deepen A` (+ `hold B` when withHold).
+    bool deliver (bool withHold = true)
+    {
+        app.aiSupervisor().requestManualCall();
+        app.tickAiForTest();
+        if (launcher->requests.empty())
+            return false;
+        const auto doc = juce::JSON::parse (launcher->requests.back().statePath);
+        const auto* slots = doc["slots"].getArray();
+        const auto* notches = slots != nullptr && slots->size() > 0 ? (*slots)[0]["notches"].getArray() : nullptr;
+        if (notches == nullptr || notches->size() < 2)
+            return false;
+        nidA = (juce::int64) (*notches)[0]["nid"];
+        nidB = (juce::int64) (*notches)[1]["nid"];
+        nextRung = (double) (*notches)[0]["next_rung_db"];
+
+        auto actions = juce::String ("{\"tool\": \"propose_deepen\", \"nid\": ") + juce::String (nidA)
+                       + ", \"expect_hz\": 1000, \"target_db\": " + juce::String (nextRung, 3)
+                       + ", \"reason\": \"recurring_at_frequency\"}";
+        if (withHold)
+            actions += juce::String (",{\"tool\": \"propose_hold\", \"nid\": ") + juce::String (nidB)
+                       + ", \"expect_hz\": 2000, \"hold_s\": 120, \"reason\": \"show_in_progress\"}";
+        CopilotRunResult result;
+        result.status = CopilotRunResult::Status::ok;
+        result.exitCode = 0;
+        result.stdoutText = "{\"supervise\": true, \"generation\": " + juce::String ((int) app.aiSupervisor().generation())
+                            + ", \"actions\": [" + actions + "], \"usage\": {\"input_tokens\": 10, \"output_tokens\": 5}}";
+        launcher->deliver (result);
+        publishSnapshot (app, *controller, 2);
+        return true;
+    }
+
+    gui::CopilotPanel& panel() { return app.getCopilotPanelForTest(); }
+    double depthA() const { return controller->depthDbForTest (0, 0); }
+    void settleViews()
+    {
+        publishSnapshot (app, *controller, 2);
+        app.getNotchListPanelForTest().refreshFromSnapshot();
+        app.getSpectrumViewForTest().refreshFromSnapshot();
+    }
+    juce::String byOfNotchAt (int hz)
+    {
+        auto& list = app.getNotchListPanelForTest();
+        for (int i = 0; i < list.rowCountForTest(); ++i)
+            if (list.rowForTest (i).freq == juce::String (hz) + " Hz" || (hz >= 1000 && list.rowForTest (i).freq == juce::String ((float) hz / 1000.0f, 1) + " kHz"))
+                return list.rowForTest (i).by;
+        return "?";
+    }
+};
+} // namespace
+
+TEST (AiApplyConsole, ApplyIsEnabledWhileValidAndGreyAfterAWorldChange)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    ApplyConsole c;
+    ASSERT_TRUE (c.deliver());
+    auto& panel = c.panel();
+    ASSERT_EQ (panel.getProposalRowCountForTest(), 2);
+    EXPECT_TRUE (panel.getApplyButtonForTest (0)->isEnabled()) << "a deepen to the next rung validates";
+    EXPECT_TRUE (panel.getApplyButtonForTest (1)->isEnabled());
+    EXPECT_TRUE (panel.getProposalRefusalSentenceForTest (0).isEmpty());
+
+    // BYPASS and back to AUTO: a world-changing event. The rows stay (D14 item 8) but cannot be applied.
+    c.app.requestMode (AudioEngine::Mode::Bypass);
+    c.app.requestMode (AudioEngine::Mode::Auto);
+    c.app.tickAiForTest();
+    ASSERT_EQ (panel.getProposalRowCountForTest(), 2);
+    EXPECT_FALSE (panel.getApplyButtonForTest (0)->isEnabled());
+    EXPECT_EQ (panel.getProposalRefusalSentenceForTest (0), gui::CopilotPanel::refusalText (AiRefusal::StaleGeneration));
+
+    // Driving the greyed button anyway: refused with the fixed sentence, nothing changes.
+    const double before = c.depthA();
+    panel.getApplyButtonForTest (0)->onClick();
+    EXPECT_DOUBLE_EQ (c.depthA(), before);
+    EXPECT_EQ (panel.getNoticeTextForTest(), gui::CopilotPanel::refusalText (AiRefusal::StaleGeneration));
+    EXPECT_TRUE (panel.isNoticeWarningForTest());
+    EXPECT_EQ (panel.getLedgerRowCountForTest(), 0);
+    EXPECT_EQ (c.app.aiSupervisor().proposals().size(), 2u);
+}
+
+TEST (AiApplyConsole, AClickAppliesExactlyOnceAndTheLedgerRowAppears)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    ApplyConsole c;
+    ASSERT_TRUE (c.deliver());
+    auto& panel = c.panel();
+    ASSERT_DOUBLE_EQ (c.depthA(), -6.0);
+
+    auto* apply = panel.getApplyButtonForTest (0);
+    ASSERT_NE (apply, nullptr);
+    apply->onClick();
+    c.settleViews();
+
+    EXPECT_DOUBLE_EQ (c.depthA(), c.nextRung) << "one rung, to exactly the proposed depth";
+    ASSERT_EQ (c.app.aiSupervisor().aiLedger().size(), 1u);
+    EXPECT_EQ (c.app.aiSupervisor().aiLedger()[0].state, AiEntryState::Applied);
+    EXPECT_EQ (panel.getProposalRowCountForTest(), 1) << "the applied proposal left the list";
+    ASSERT_EQ (panel.getLedgerRowCountForTest(), 1);
+    const auto sentence = panel.getLedgerSentenceForTest (0);
+    EXPECT_TRUE (sentence.startsWith (u ("\xc4\x90\xc3\xa0o s\xc3\xa2u notch "))) << sentence;
+    EXPECT_TRUE (sentence.endsWith (gui::CopilotPanel::entryStateText (AiEntryState::Applied))) << sentence;
+    EXPECT_NE (panel.getUndoButtonForTest (0), nullptr);
+    EXPECT_EQ (panel.getNoticeTextForTest(), gui::CopilotPanel::appliedNoticeText());
+    EXPECT_FALSE (panel.isNoticeWarningForTest());
+
+    // The same (now retired) button again: the proposal is no longer on the book, so it is a silent no-op.
+    panel.setNotice ({}, false);
+    apply->onClick();
+    c.settleViews();
+    EXPECT_DOUBLE_EQ (c.depthA(), c.nextRung);
+    EXPECT_EQ (c.app.aiSupervisor().aiLedger().size(), 1u);
+    EXPECT_TRUE (panel.getNoticeTextForTest().isEmpty()) << "a vanished row says nothing";
+    EXPECT_NO_FATAL_FAILURE (panel.onApplyProposal (999999u));   // an id that never existed
+}
+
+TEST (AiApplyConsole, UndoRestoresTheDepthMarksTheEntryAndTheNotchShowsWhoChangedIt)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    ApplyConsole c;
+    ASSERT_TRUE (c.deliver (false));
+    auto& panel = c.panel();
+    c.settleViews();
+    EXPECT_EQ (c.byOfNotchAt (1000), "D");
+
+    panel.getApplyButtonForTest (0)->onClick();
+    c.settleViews();
+    ASSERT_DOUBLE_EQ (c.depthA(), c.nextRung);
+    EXPECT_EQ (c.byOfNotchAt (1000), "D>A") << "a notch the AI changed (placed by the detector) shows D>A";
+
+    ASSERT_NE (panel.getUndoButtonForTest (0), nullptr);
+    panel.getUndoButtonForTest (0)->onClick();
+    c.settleViews();
+    EXPECT_DOUBLE_EQ (c.depthA(), -6.0) << "undo restores the depth the AI found";
+    ASSERT_EQ (panel.getLedgerRowCountForTest(), 1);
+    EXPECT_TRUE (panel.getLedgerSentenceForTest (0).endsWith (gui::CopilotPanel::entryStateText (AiEntryState::Undone)));
+    EXPECT_EQ (panel.getUndoButtonForTest (0), nullptr);
+    EXPECT_EQ (panel.getNoticeTextForTest(), gui::CopilotPanel::undoneNoticeText());
+    EXPECT_FALSE (panel.getUndoAllButtonForTest().isEnabled());
+    EXPECT_EQ (c.byOfNotchAt (1000), "D>H") << "D16: an undo is a human action";
+    EXPECT_EQ (gui::SpectrumView::authorMarkLetter (Author::Detector, Author::Human), '\0') << "no AI pip once it is undone";
+}
+
+TEST (AiApplyConsole, UndoWhileTheBinRingsIsAllowedAndShowsTheWarningChip)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    ApplyConsole c;
+    ASSERT_TRUE (c.deliver (false));
+    auto& panel = c.panel();
+    panel.getApplyButtonForTest (0)->onClick();
+    c.settleViews();
+    c.controller->setRingRiskOverrideForTest (std::make_pair (true, 0.6f));
+    panel.getUndoButtonForTest (0)->onClick();
+    EXPECT_DOUBLE_EQ (c.depthA(), -6.0) << "D7: allowed";
+    EXPECT_EQ (panel.getNoticeTextForTest(), gui::CopilotPanel::ringingNoticeText());
+    EXPECT_TRUE (panel.isNoticeWarningForTest());
+}
+
+TEST (AiApplyConsole, UndoAllTakesEverythingBackAndAnEntryTheNotchMovedOnFromIsMarked)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    ApplyConsole c;
+    ASSERT_TRUE (c.deliver (true));
+    auto& panel = c.panel();
+    panel.getApplyButtonForTest (0)->onClick();   // deepen A
+    c.settleViews();
+    panel.getApplyButtonForTest (0)->onClick();   // the hold on B is row 0 now
+    c.settleViews();
+    ASSERT_EQ (c.app.aiSupervisor().aiLedger().size(), 2u);
+    ASSERT_EQ (panel.getLedgerRowCountForTest(), 2);
+    EXPECT_TRUE (panel.getUndoAllButtonForTest().isEnabled());
+
+    panel.getUndoAllButtonForTest().onClick();
+    c.settleViews();
+    EXPECT_DOUBLE_EQ (c.depthA(), -6.0);
+    for (const auto& e : c.app.aiSupervisor().aiLedger())
+        EXPECT_EQ (e.state, AiEntryState::Undone);
+    EXPECT_EQ (panel.getNoticeTextForTest(), gui::CopilotPanel::undoneManyNoticeText (2));
+    EXPECT_FALSE (panel.getUndoAllButtonForTest().isEnabled());
+
+    // Nothing left: pressing it again says so and changes nothing.
+    panel.getUndoAllButtonForTest().onClick();
+    EXPECT_EQ (panel.getNoticeTextForTest(), gui::CopilotPanel::nothingToUndoNoticeText());
+}
+
+// ---- layout: nothing overlaps, nothing is cut -------------------------------
+//
+// The COPILOT panel is short: at 1440x920 it is 190 px tall and its list area 68 px (the notch
+// table above it is already at its six-row minimum); at the minimum window (1200x700) the panel is
+// HIDDEN altogether and the notch table has the whole column (existing behaviour, measured and
+// printed below). So the proposals and the undo ledger share ONE list area, chosen by a switch in
+// the heading row; the explainer line gives its row up while there is something to act on.
+namespace
+{
+void expectTextFits (const juce::TextButton& b, const juce::String& text)
+{
+    const auto font = az::theme::monoFont (az::theme::chipFontSize);
+    EXPECT_GE ((float) b.getWidth(), az::theme::stringWidth (font, text) + 8.0f)
+        << "button \"" << text << "\" is " << b.getWidth() << " px, text needs " << az::theme::stringWidth (font, text);
+}
+
+void stageBoth (gui::CopilotPanel& panel)
+{
+    using Tool = AiProposal::Tool;
+    using Reason = AiProposal::Reason;
+    panel.setProposals ({ proposal (1, Tool::Deepen, Reason::RecurringAtFrequency, 247.0f, -18.0f),
+                          proposal (2, Tool::Hold, Reason::ShowInProgress, 1000.0f, 0.0f, 120),
+                          proposal (3, Tool::Release, Reason::JudgedFalse, 1920.0f) },
+                        { verdict (1), verdict (2, AiRefusal::StaleGeneration), verdict (3, AiRefusal::RingRiskNotLow) });
+    // Oldest first, as the supervisor holds it: the newest (id 3, shown first) is the undoable one.
+    panel.setLedger ({ ledgerEntry (1, AiEntryState::Superseded, -6.0, -12.0, 3150.0f),
+                       ledgerEntry (2, AiEntryState::Undone, -12.0, -18.0, 1240.0f),
+                       ledgerEntry (3, AiEntryState::Applied, -6.0, -12.0, 247.0f) });
+}
+
+// The invariants of ONE panel size, for either tab.
+void checkPanel (gui::CopilotPanel& panel, const juce::String& where)
+{
+    SCOPED_TRACE (where.toStdString());
+    const auto local = panel.getLocalBounds();
+    const auto heading = panel.getHeadingBoundsForTest();
+    ASSERT_FALSE (heading.isEmpty()) << "no heading row: the list got no room at all";
+    EXPECT_TRUE (local.contains (heading));
+
+    const auto proposalsList = panel.getProposalsListBoundsForTest();
+    const auto ledgerList = panel.getLedgerListBoundsForTest();
+    const auto mainList = panel.getListBoundsForTest();
+    const auto ask = panel.getAskRowBoundsForTest();
+    const bool onProposals = panel.getActiveTabForTest() == 0;
+    const auto shown = onProposals ? proposalsList : ledgerList;
+    EXPECT_TRUE (onProposals ? ledgerList.isEmpty() : proposalsList.isEmpty()) << "only the chosen list has bounds";
+    EXPECT_TRUE (local.contains (shown));
+    EXPECT_FALSE (heading.intersects (shown));
+    EXPECT_FALSE (shown.intersects (mainList));
+    EXPECT_FALSE (heading.intersects (mainList));
+    EXPECT_LE (shown.getBottom(), ask.getY());
+    EXPECT_LE (mainList.getBottom(), ask.getY());
+    EXPECT_FALSE (panel.getExplainerBoundsForTest().intersects (heading)) << "the explainer is gone while there is something to act on";
+    EXPECT_LT (panel.getStatusTextBoundsForTest().getBottom(), heading.getY() + 1);
+
+    // The first row is whole: its button sits inside the list, not under its edge.
+    if (onProposals)
+    {
+        ASSERT_NE (panel.getApplyButtonForTest (0), nullptr);
+        EXPECT_GE (proposalsList.getHeight(), panel.getApplyButtonForTest (0)->getBottom());
+        for (int row = 0; row < panel.getProposalRowCountForTest(); ++row)
+        {
+            expectTextFits (*panel.getApplyButtonForTest (row), u ("\xc3\x81P D\xe1\xbb\xa4NG"));
+            expectTextFits (*panel.getDismissButtonForTest (row), u ("B\xe1\xbb\x8e"));
+        }
+        EXPECT_TRUE (panel.getDismissAllButtonForTest().isVisible());
+        expectTextFits (panel.getDismissAllButtonForTest(), u ("B\xe1\xbb\x8e H\xe1\xba\xbeT"));
+        EXPECT_FALSE (panel.getDismissAllButtonForTest().getBounds().intersects (panel.getListTabsForTest().getBounds()));
+        EXPECT_TRUE (heading.contains (panel.getDismissAllButtonForTest().getBounds()));
+    }
+    else
+    {
+        ASSERT_NE (panel.getUndoButtonForTest (0), nullptr);
+        EXPECT_GE (ledgerList.getHeight(), panel.getUndoButtonForTest (0)->getBottom());
+        for (int row = 0; row < panel.getLedgerRowCountForTest(); ++row)
+            if (auto* undo = panel.getUndoButtonForTest (row))
+                expectTextFits (*undo, gui::CopilotPanel::undoLabel());
+        EXPECT_TRUE (panel.getUndoAllButtonForTest().isVisible());
+        expectTextFits (panel.getUndoAllButtonForTest(), gui::CopilotPanel::undoAllLabel());
+        EXPECT_FALSE (panel.getUndoAllButtonForTest().getBounds().intersects (panel.getListTabsForTest().getBounds()));
+        EXPECT_TRUE (heading.contains (panel.getUndoAllButtonForTest().getBounds())) << "HOAN TAC HET AI is cut";
+    }
+    EXPECT_TRUE (heading.contains (panel.getListTabsForTest().getBounds()));
+
+    juce::Image image (juce::Image::ARGB, local.getWidth(), local.getHeight(), true);
+    juce::Graphics g (image);
+    panel.paintEntireComponent (g, true);
+}
+} // namespace
+
+TEST (AiApplyLayout, ProposalsAndLedgerShareOneListThatFitsAtEveryPanelSize)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    for (const int w : { 560, 623, 700, 900 })
+        for (const int h : { (int) gui::CopilotPanel::kMinHeight, 190, 230, 330 })
+        {
+            gui::CopilotPanel panel;
+            layout (panel, w, h);
+            stageBoth (panel);
+            ASSERT_EQ (panel.getActiveTabForTest(), 0) << "proposals first";
+            checkPanel (panel, "proposals " + juce::String (w) + "x" + juce::String (h));
+
+            clickSegment (panel.getListTabsForTest().getSegmentForTest (1));
+            ASSERT_EQ (panel.getActiveTabForTest(), 1);
+            checkPanel (panel, "ledger " + juce::String (w) + "x" + juce::String (h));
+        }
+}
+
+TEST (AiApplyLayout, TheTabFollowsTheListsAndTheOperatorsPick)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    gui::CopilotPanel panel;
+    layout (panel, 623, 190);
+    using Tool = AiProposal::Tool;
+    using Reason = AiProposal::Reason;
+
+    EXPECT_TRUE (panel.getHeadingBoundsForTest().isEmpty()) << "nothing to act on: no heading";
+    EXPECT_FALSE (panel.getExplainerBoundsForTest().isEmpty()) << "the explainer is there when idle";
+
+    panel.setLedger ({ ledgerEntry (1, AiEntryState::Applied) });
+    EXPECT_EQ (panel.getActiveTabForTest(), 1) << "only the ledger has rows: it is shown";
+    EXPECT_FALSE (panel.getListTabsForTest().getSegmentForTest (0).isEnabled());
+    EXPECT_TRUE (panel.getExplainerBoundsForTest().isEmpty());
+
+    panel.setProposals ({ proposal (1, Tool::Deepen, Reason::RecurringAtFrequency, 247.0f, -18.0f) }, { verdict (1) });
+    EXPECT_EQ (panel.getActiveTabForTest(), 0) << "a new proposal takes the list until the operator picks the ledger";
+    clickSegment (panel.getListTabsForTest().getSegmentForTest (1));
+    EXPECT_EQ (panel.getActiveTabForTest(), 1);
+    panel.setLedger ({ ledgerEntry (1, AiEntryState::Applied), ledgerEntry (2, AiEntryState::Applied) });
+    EXPECT_EQ (panel.getActiveTabForTest(), 1) << "their pick sticks while both lists have rows";
+
+    panel.setProposals ({}, {});
+    EXPECT_EQ (panel.getActiveTabForTest(), 1);
+    panel.setLedger ({});
+    EXPECT_TRUE (panel.getHeadingBoundsForTest().isEmpty());
+    EXPECT_FALSE (panel.getExplainerBoundsForTest().isEmpty()) << "the explainer comes back";
+}
+
+TEST (AiApplyLayout, TheWholeConsoleKeepsTheNotchTableAndNeverOverlapsTheCopilotPanel)
+{
+    const juce::ScopedJuceInitialiser_GUI juceInit;
+    struct Size { int w, h; };
+    for (const auto size : { Size { 1440, 920 }, Size { 1520, 980 }, Size { MainComponent::kMinimumWidth, MainComponent::kMinimumHeight } })
+    {
+        MainComponent app;
+        app.setSize (size.w, size.h);
+        app.resized();   // headless: no peer, so drive the layout by hand
+        auto& panel = app.getCopilotPanelForTest();
+        stageBoth (panel);
+        app.resized();
+
+        const auto panelBounds = app.copilotPanelBoundsForTest();
+        const auto table = app.notchListBoundsForTest();
+        std::cout << "[layout " << size.w << "x" << size.h << "] copilot panel visible=" << panel.isVisible()
+                  << " bounds=" << panelBounds.toString() << " notch table=" << table.toString() << std::endl;
+        EXPECT_GE (table.getHeight(), gui::NotchListPanel::kCaptionHeight + gui::NotchListPanel::kHeaderHeight
+                                          + 6 * gui::NotchListPanel::kRowHeight) << "the notch table lost rows";
+        if (panel.isVisible())
+        {
+            EXPECT_FALSE (panelBounds.intersects (table));
+            checkPanel (panel, juce::String (size.w) + "x" + juce::String (size.h));
+        }
+        else
+        {
+            // Measured: this is what the console does at the minimum window height today (HEAD),
+            // with or without lane L3b. The notch table has the whole column.
+            EXPECT_EQ (size.h, MainComponent::kMinimumHeight) << "the panel vanished at a size that used to show it";
+        }
+        juce::Image image (juce::Image::ARGB, size.w, size.h, true);
+        juce::Graphics g (image);
+        app.paintEntireComponent (g, true);
+    }
 }

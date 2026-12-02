@@ -48,10 +48,9 @@ const char* const kModeShadow = "B\xc3\x93NG";
 const char* const kModeSuggest = "G\xe1\xbb\xa2I \xc3\x9d";
 const char* const kModeAct = "T\xe1\xbb\xb0 L\xc3\x81I";
 const char* const kActNote = "T\xe1\xbb\xb0 L\xc3\x81I: b\xe1\xba\xa3n sau";
-const char* const kViewOnly = "ch\xe1\xbb\x89 xem \xe1\xbb\x9f b\xe1\xba\xa3n n\xc3\xa0y";
 const char* const kExplainOff = "AI kh\xc3\xb4ng ch\xe1\xba\xa1y. Detector l\xc3\xa0m vi\xe1\xbb\x87" "c nh\xc6\xb0 th\xc6\xb0\xe1\xbb\x9dng.";
 const char* const kExplainShadow = "M\xe1\xba\xa1ng n\xc6\xa1-ron ch\xe1\xba\xa5m \xc4\x91i\xe1\xbb\x83m v\xc3\xa0 ghi log. Kh\xc3\xb4ng \xc4\x91\xe1\xbb\x95i g\xc3\xac tr\xc3\xaan notch.";
-const char* const kExplainSuggest = "AI t\xe1\xbb\xb1 xem bu\xe1\xbb\x95i di\xe1\xbb\x85n khi c\xc3\xb3 s\xe1\xbb\xb1 ki\xe1\xbb\x87n, t\xe1\xbb\x91i \xc4\x91" "a 12 l\xc6\xb0\xe1\xbb\xa3t/gi\xe1\xbb\x9d, d\xc3\xb9ng kho\xc3\xa1 c\xe1\xbb\xa7" "a b\xe1\xba\xa1n. Ch\xe1\xbb\x89 \xc4\x91\xe1\xbb\x81 xu\xe1\xba\xa5t.";
+const char* const kExplainSuggest = "AI t\xe1\xbb\xb1 xem bu\xe1\xbb\x95i di\xe1\xbb\x85n khi c\xc3\xb3 s\xe1\xbb\xb1 ki\xe1\xbb\x87n, t\xe1\xbb\x91i \xc4\x91" "a 12 l\xc6\xb0\xe1\xbb\xa3t/gi\xe1\xbb\x9d, d\xc3\xb9ng kho\xc3\xa1 c\xe1\xbb\xa7" "a b\xe1\xba\xa1n. Ch\xe1\xbb\x89 \xc4\x91\xe1\xbb\x81 xu\xe1\xba\xa5t: notch ch\xe1\xbb\x89 \xc4\x91\xe1\xbb\x95i khi b\xe1\xba\xa1n b\xe1\xba\xa5m \xc3\x81P D\xe1\xbb\xa4NG.";
 const char* const kProposalsCaption = "\xc4\x90\xe1\xbb\x80 XU\xe1\xba\xa4T";
 const char* const kApply = "\xc3\x81P D\xe1\xbb\xa4NG";
 const char* const kDismiss = "B\xe1\xbb\x8e";
@@ -66,6 +65,42 @@ const char* const kReasonStill = "v\xe1\xba\xabn rung \xe1\xbb\x9f \xc4\x91\xe1\
 const char* const kReasonShow = "\xc4\x91" "ang di\xe1\xbb\x85n";
 const char* const kReasonFalse = "\xc4\x91\xc6\xb0\xe1\xbb\xa3" "c ch\xe1\xba\xa5m l\xc3\xa0 nh\xe1\xba\xa7m";
 const char* const kReasonStale = "l\xc3\xa2u kh\xc3\xb4ng t\xc3\xa1i di\xe1\xbb\x85n";
+// Lane L3b: APPLY / UNDO. Fixed sentences, one per refusal / state value; no model text ever.
+const char* const kLedgerCaption = "\xc4\x90\xc3\x83 \xc3\x81P D\xe1\xbb\xa4NG";
+const char* const kUndo = "HO\xc3\x80N T\xc3\x81" "C";
+const char* const kUndoAll = "HO\xc3\x80N T\xc3\x81" "C H\xe1\xba\xbeT AI";
+const char* const kStateApplied = "\xc4\x91" "ang \xc3\xa1p d\xe1\xbb\xa5ng";
+const char* const kStateUndone = "\xc4\x91\xc3\xa3 ho\xc3\xa0n t\xc3\xa1" "c";
+const char* const kStateSuperseded = "\xc4\x91\xc3\xa3 b\xe1\xbb\x8b thay";
+const char* const kStateNotUndoable = "kh\xc3\xb4ng ho\xc3\xa0n t\xc3\xa1" "c \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c";
+const char* const kNoticeApplied = "\xc4\x90\xc3\xa3 \xc3\xa1p d\xe1\xbb\xa5ng.";
+const char* const kNoticeUndone = "\xc4\x90\xc3\xa3 ho\xc3\xa0n t\xc3\xa1" "c.";
+const char* const kNoticeUndoneSuffix = " thay \xc4\x91\xe1\xbb\x95i c\xe1\xbb\xa7" "a AI \xc4\x91\xc3\xa3 ho\xc3\xa0n t\xc3\xa1" "c.";
+const char* const kNoticeNothingToUndo = "Kh\xc3\xb4ng c\xc3\xb3 g\xc3\xac \xc4\x91\xe1\xbb\x83 ho\xc3\xa0n t\xc3\xa1" "c.";
+const char* const kNoticeRinging = "\xc4\x90\xc3\xa3 ho\xc3\xa0n t\xc3\xa1" "c, nh\xc6\xb0ng notch n\xc3\xa0y c\xc3\xb2n rung. Theo d\xc3\xb5i.";
+const char* const kNoticeUndoFailed = "Kh\xc3\xb4ng ho\xc3\xa0n t\xc3\xa1" "c \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c.";
+const char* const kNoticeNotApplied = "Kh\xc3\xb4ng \xc3\xa1p d\xe1\xbb\xa5ng \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c.";
+const char* const kRefUnknownNid = "Notch n\xc3\xa0y kh\xc3\xb4ng c\xc3\xb2n n\xe1\xbb\xaf" "a.";
+const char* const kRefFrequencyMismatch = "Notch \xc4\x91\xc3\xa3 d\xe1\xbb\x9di sang t\xe1\xba\xa7n s\xe1\xbb\x91 kh\xc3\xa1" "c.";
+const char* const kRefNotDetectorOrigin = "Notch n\xc3\xa0y do ng\xc6\xb0\xe1\xbb\x9di \xc4\x91\xe1\xba\xb7t, AI kh\xc3\xb4ng \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c \xc4\x91\xe1\xbb\xa5ng.";
+const char* const kRefNotDeeper = "Notch \xc4\x91\xc3\xa3 s\xc3\xa2u b\xe1\xba\xb1ng m\xe1\xbb\xa9" "c \xc4\x91\xe1\xbb\x81 xu\xe1\xba\xa5t.";
+const char* const kRefBeyondCeiling = "\xc4\x90\xc3\xa3 t\xe1\xbb\x9bi \xc4\x91\xe1\xbb\x99 s\xc3\xa2u t\xe1\xbb\x91i \xc4\x91" "a c\xe1\xbb\xa7" "a notch.";
+const char* const kRefMoreThanOneRung = "\xc4\x90\xe1\xbb\x81 xu\xe1\xba\xa5t v\xc6\xb0\xe1\xbb\xa3t qu\xc3\xa1 m\xe1\xbb\x99t n\xe1\xba\xa5" "c.";
+const char* const kRefRingRiskNotLow = "C\xc3\xb2n nguy c\xc6\xa1 h\xc3\xba, ch\xc6\xb0" "a nh\xe1\xba\xa3 \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c.";
+const char* const kRefInvalidField = "\xc4\x90\xe1\xbb\x81 xu\xe1\xba\xa5t kh\xc3\xb4ng h\xe1\xbb\xa3p l\xe1\xbb\x87.";
+const char* const kRefStale = "\xc4\x90\xe1\xbb\x81 xu\xe1\xba\xa5t \xc4\x91\xc3\xa3 c\xc5\xa9: thi\xe1\xba\xbft b\xe1\xbb\x8b ho\xe1\xba\xb7" "c c\xe1\xba\xa5u h\xc3\xacnh v\xe1\xbb\xab" "a \xc4\x91\xe1\xbb\x95i.";
+const char* const kRefEngineNotAuto = "Ch\xe1\xbb\x89 \xc3\xa1p d\xe1\xbb\xa5ng \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c \xe1\xbb\x9f ch\xe1\xba\xbf \xc4\x91\xe1\xbb\x99 AUTO.";
+const char* const kRefMeasuring = "\xc4\x90" "ang \xc4\x91o soundcheck.";
+const char* const kRefModeNotEnabled = "AI ch\xc6\xb0" "a \xe1\xbb\x9f n\xe1\xba\xa5" "c G\xe1\xbb\xa2I \xc3\x9d.";
+const char* const kRefModeBelowAct = "T\xe1\xbb\xb0 L\xc3\x81I ch\xc6\xb0" "a m\xe1\xbb\x9f \xe1\xbb\x9f b\xe1\xba\xa3n n\xc3\xa0y.";
+const char* const kRefNoActionTool = "Kh\xc3\xb4ng c\xc3\xb3 g\xc3\xac \xc4\x91\xe1\xbb\x83 \xc3\xa1p d\xe1\xbb\xa5ng.";
+const char* const kRefReleaseRunning = "\xc4\x90" "ang nh\xe1\xba\xa3 m\xe1\xbb\x99t notch \xe1\xbb\x9f \xc4\x91\xc3\xa2y.";
+const char* const kRefHoldActive = "Notch \xc4\x91" "ang \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c gi\xe1\xbb\xaf.";
+const char* const kRefReleaseTooSoon = "V\xe1\xbb\xab" "a nh\xe1\xba\xa3 xong, ch\xe1\xbb\x9d 2 ph\xc3\xbat.";
+const char* const kRefTooManyReleases = "L\xc6\xb0\xe1\xbb\xa3t n\xc3\xa0y \xc4\x91\xc3\xa3 nh\xe1\xba\xa3 \xc4\x91\xe1\xbb\xa7 2 notch.";
+const char* const kStNotReleasing = "Kh\xc3\xb4ng c\xc3\xb3 l\xc6\xb0\xe1\xbb\xa3t nh\xe1\xba\xa3 n\xc3\xa0o \xc4\x91" "ang ch\xe1\xba\xa1y.";
+const char* const kStStateChanged = "Notch \xc4\x91\xc3\xa3 kh\xc3\xa1" "c l\xc3\xba" "c AI \xc4\x91\xe1\xba\xb7t: kh\xc3\xb4ng ho\xc3\xa0n t\xc3\xa1" "c \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c.";
+const char* const kStRejected = "B\xe1\xbb\x99 l\xe1\xbb\x8d" "c t\xe1\xbb\xab ch\xe1\xbb\x91i \xc4\x91\xe1\xbb\x99 s\xc3\xa2u n\xc3\xa0y.";
 
 juce::String utf8 (const char* s) { return juce::String::fromUTF8 (s); }
 
@@ -319,7 +354,14 @@ private:
 // face). The rows are rebuilt only when the list actually changes, so a click
 // never lands on a button that a timer tick has just replaced; a rebuilt
 // row's buttons are parked in `retired_` until the next rebuild, because BO
-// removes its own row from inside the button's onClick.
+// (and, lane L3b, APPLY) removes its own row from inside the button's onClick.
+//
+// Lane L3b: APPLY is enabled when the supervisor says the proposal would be
+// accepted NOW (a verdict per id). A change of verdict alone never rebuilds the
+// rows: the button's enabled state and the one-line reason under the sentence are
+// updated in place, so a click is never lost to a rebuild that a tick caused.
+// Buttons act on ids; a click on a row whose proposal left the list does nothing
+// (the handler in MainComponent re-checks the book).
 class CopilotPanel::ProposalsContent : public juce::Component
 {
 public:
@@ -327,6 +369,8 @@ public:
     {
         std::uint32_t id = 0;
         juce::String sentence;
+        juce::String reason;               // the fixed refusal sentence; empty when APPLY is allowed
+        bool allowed = false;
         std::vector<SentencePart> parts;
         juce::TextLayout layout;
         std::unique_ptr<juce::TextButton> apply, dismiss;
@@ -334,9 +378,18 @@ public:
     };
 
     std::function<void (std::uint32_t)> onDismiss;
+    std::function<void (std::uint32_t)> onApply;
 
     static int applyWidth()   { return juce::roundToInt (az::theme::stringWidth (az::theme::monoFont (az::theme::chipFontSize), utf8 (kApply))) + 18; }
     static int dismissWidth() { return juce::roundToInt (az::theme::stringWidth (az::theme::monoFont (az::theme::chipFontSize), utf8 (kDismiss))) + 18; }
+
+    static const AiSupervisor::ApplyVerdict* verdictFor (const std::vector<AiSupervisor::ApplyVerdict>& verdicts, std::uint32_t id)
+    {
+        for (const auto& v : verdicts)
+            if (v.id == id)
+                return &v;
+        return nullptr;
+    }
 
     // True when `proposals` would build exactly the rows already showing.
     bool sameAs (const std::vector<ShownProposal>& proposals) const
@@ -349,7 +402,28 @@ public:
         return true;
     }
 
-    void setProposals (const std::vector<ShownProposal>& proposals)
+    // Applies the verdicts to the rows already showing. True when anything visible changed
+    // (the caller re-lays-out: a reason line changes a row's height).
+    bool updateVerdicts (const std::vector<AiSupervisor::ApplyVerdict>& verdicts)
+    {
+        bool changed = false;
+        for (auto& r : rows_)
+        {
+            const auto* v = verdictFor (verdicts, r.id);
+            const bool allowed = v != nullptr && ! v->refusal.has_value();
+            const auto reason = v != nullptr && v->refusal.has_value() ? CopilotPanel::refusalText (*v->refusal) : juce::String();
+            if (allowed != r.allowed || reason != r.reason)
+            {
+                r.allowed = allowed;
+                r.reason = reason;
+                r.apply->setEnabled (allowed);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    void setProposals (const std::vector<ShownProposal>& proposals, const std::vector<AiSupervisor::ApplyVerdict>& verdicts)
     {
         retired_.clear();   // buttons retired by the PREVIOUS rebuild: nothing is inside their onClick any more
         for (auto& r : rows_)
@@ -370,13 +444,17 @@ public:
             r.id = sp.id;
             r.parts = sentenceParts (sp);
             r.sentence = CopilotPanel::proposalSentence (sp);
+            const auto* v = verdictFor (verdicts, sp.id);
+            r.allowed = v != nullptr && ! v->refusal.has_value();
+            r.reason = v != nullptr && v->refusal.has_value() ? CopilotPanel::refusalText (*v->refusal) : juce::String();
 
             r.apply = std::make_unique<juce::TextButton>();   // no tooltip argument: JUCE 9 trap
             r.apply->setButtonText (utf8 (kApply));
-            r.apply->setEnabled (false);                      // L3a: the control exists, it does nothing
+            r.apply->setEnabled (r.allowed);
             r.dismiss = std::make_unique<juce::TextButton>();
             r.dismiss->setButtonText (utf8 (kDismiss));
             const auto id = sp.id;
+            r.apply->onClick = [this, id] { if (onApply != nullptr) onApply (id); };
             r.dismiss->onClick = [this, id] { if (onDismiss != nullptr) onDismiss (id); };
 
             for (auto* b : { r.apply.get(), r.dismiss.get() })
@@ -405,6 +483,8 @@ public:
             for (const auto& [t, isNumber] : r.parts)
                 as.append (t, isNumber ? az::theme::monoFont (kAdviceSize - 1.0f) : az::theme::baseFont (kAdviceSize),
                            az::theme::text);
+            if (r.reason.isNotEmpty())
+                as.append ("\n" + r.reason, az::theme::baseFont (kExplainerSize), az::theme::dim);
             r.layout.createLayout (as, textW);
 
             const int textH = (int) std::ceil (r.layout.getHeight());
@@ -421,7 +501,9 @@ public:
     }
 
     int rowCount() const { return (int) rows_.size(); }
+    int firstRowHeight() const { return rows_.empty() ? 0 : rows_.front().height; }
     juce::String sentence (int i) const { return i >= 0 && i < rowCount() ? rows_[(size_t) i].sentence : juce::String(); }
+    juce::String reason (int i) const { return i >= 0 && i < rowCount() ? rows_[(size_t) i].reason : juce::String(); }
     juce::TextButton* applyButton (int i)   { return i >= 0 && i < rowCount() ? rows_[(size_t) i].apply.get() : nullptr; }
     juce::TextButton* dismissButton (int i) { return i >= 0 && i < rowCount() ? rows_[(size_t) i].dismiss.get() : nullptr; }
 
@@ -458,10 +540,180 @@ private:
 };
 
 //==============================================================================
+// Lane L3b: the undo ledger rows. One wrapped sentence ("what -- state") and, on an
+// entry that can still be undone, a HOAN TAC button. The button's width is reserved
+// on every row so the wrap does not change when an entry stops being undoable. A row
+// is rebuilt only when an id or a state changes; the same retired_ scheme as above.
+class CopilotPanel::LedgerContent : public juce::Component
+{
+public:
+    struct Row
+    {
+        std::uint32_t id = 0;
+        AiEntryState state = AiEntryState::Applied;
+        juce::String sentence;             // what + em dash + state label
+        std::vector<SentencePart> parts;
+        juce::TextLayout layout;
+        std::unique_ptr<juce::TextButton> undo;   // only while the entry is Applied
+        int height = 0;
+    };
+
+    std::function<void (std::uint32_t)> onUndo;
+
+    static int undoWidth() { return juce::roundToInt (az::theme::stringWidth (az::theme::monoFont (az::theme::chipFontSize), utf8 (kUndo))) + 18; }
+
+    static std::vector<SentencePart> partsOf (const AiLedgerEntry& e)
+    {
+        const auto dash = juce::String (" ") + juce::String::charToString ((juce::juce_wchar) 0x2014) + " ";
+        return { { CopilotPanel::entrySentence (e), false }, { dash, false }, { CopilotPanel::entryStateText (e.state), false } };
+    }
+
+    static juce::String joined (const std::vector<SentencePart>& parts)
+    {
+        juce::String out;
+        for (const auto& p : parts)
+            out += p.first;
+        return out;
+    }
+
+    // `entries` is oldest first (the ledger's own order); the rows show it newest first.
+    static std::vector<const AiLedgerEntry*> newestFirst (const std::vector<AiLedgerEntry>& entries)
+    {
+        std::vector<const AiLedgerEntry*> out;
+        for (auto it = entries.rbegin(); it != entries.rend(); ++it)
+            out.push_back (&*it);
+        return out;
+    }
+
+    bool sameAs (const std::vector<AiLedgerEntry>& entries) const
+    {
+        const auto order = newestFirst (entries);
+        if (order.size() != rows_.size())
+            return false;
+        for (std::size_t i = 0; i < rows_.size(); ++i)
+            if (rows_[i].id != order[i]->id || rows_[i].state != order[i]->state)
+                return false;
+        return true;
+    }
+
+    void setEntries (const std::vector<AiLedgerEntry>& entries)
+    {
+        retired_.clear();
+        for (auto& r : rows_)
+            if (r.undo != nullptr)
+            {
+                removeChildComponent (r.undo.get());
+                r.undo->setVisible (false);
+                retired_.push_back (std::move (r.undo));
+            }
+        rows_.clear();
+
+        for (const auto* e : newestFirst (entries))
+        {
+            Row r;
+            r.id = e->id;
+            r.state = e->state;
+            r.parts = partsOf (*e);
+            r.sentence = joined (r.parts);
+            if (e->state == AiEntryState::Applied)
+            {
+                r.undo = std::make_unique<juce::TextButton>();
+                r.undo->setButtonText (utf8 (kUndo));
+                const auto id = e->id;
+                r.undo->onClick = [this, id] { if (onUndo != nullptr) onUndo (id); };
+                r.undo->getProperties().set (juce::Identifier ("azStyle"), "ghost");
+                r.undo->setWantsKeyboardFocus (false);
+                addAndMakeVisible (*r.undo);
+            }
+            rows_.push_back (std::move (r));
+        }
+    }
+
+    void layoutForWidth (int width)
+    {
+        width_ = juce::jmax (1, width);
+        const float textW = juce::jmax (1.0f, (float) width_ - kLeftPad - (float) undoWidth()
+                                                 - (float) kProposalTextGap - kRightPad);
+        int y = 0;
+        for (auto& r : rows_)
+        {
+            const auto colour = r.state == AiEntryState::Applied ? az::theme::text : az::theme::dim;
+            juce::AttributedString as;
+            as.setJustification (juce::Justification::topLeft);
+            as.setWordWrap (juce::AttributedString::byWord);
+            as.append (r.parts[0].first, az::theme::baseFont (kAdviceSize), colour);
+            as.append (r.parts[1].first, az::theme::baseFont (kAdviceSize), az::theme::dim);
+            as.append (r.parts[2].first, az::theme::baseFont (kAdviceSize), az::theme::dim);
+            r.layout.createLayout (as, textW);
+
+            const int textH = (int) std::ceil (r.layout.getHeight());
+            r.height = juce::jmax (textH, kProposalButtonH) + 2 * kProposalPadV;
+            if (r.undo != nullptr)
+                r.undo->setBounds (width_ - (int) kRightPad - undoWidth(), y + (r.height - kProposalButtonH) / 2,
+                                   undoWidth(), kProposalButtonH);
+            y += r.height;
+        }
+        setSize (width_, y);
+        repaint();
+    }
+
+    int rowCount() const { return (int) rows_.size(); }
+    int firstRowHeight() const { return rows_.empty() ? 0 : rows_.front().height; }
+    std::uint32_t idAt (int i) const { return i >= 0 && i < rowCount() ? rows_[(size_t) i].id : 0u; }
+    juce::String sentence (int i) const { return i >= 0 && i < rowCount() ? rows_[(size_t) i].sentence : juce::String(); }
+    juce::TextButton* undoButton (int i) { return i >= 0 && i < rowCount() ? rows_[(size_t) i].undo.get() : nullptr; }
+
+    void paint (juce::Graphics& g) override
+    {
+        using namespace az::theme;
+        g.fillAll (panel);
+
+        const auto clip = g.getClipBounds();
+        const float tw = juce::jmax (1.0f, (float) width_ - kLeftPad - (float) undoWidth()
+                                               - (float) kProposalTextGap - kRightPad);
+        int y = 0;
+        for (const auto& r : rows_)
+        {
+            const int bottom = y + r.height;
+            if (bottom >= clip.getY() && y <= clip.getBottom())
+            {
+                const float textH = r.layout.getHeight();
+                const float ty = (float) y + ((float) r.height - textH) * 0.5f;
+                r.layout.draw (g, juce::Rectangle<float> (kLeftPad, ty, tw, textH));
+            }
+            g.setColour (shade);
+            g.fillRect (0, bottom - 1, width_, 1);
+            y = bottom;
+        }
+    }
+
+private:
+    std::vector<Row> rows_;
+    std::vector<std::unique_ptr<juce::TextButton>> retired_;
+    int width_ = 1;
+};
+
+// Lane L3b: a one-shot timer that clears the notice line a few seconds after a click.
+class CopilotPanel::NoticeTimer : public juce::Timer
+{
+public:
+    std::function<void()> onFire;
+    void timerCallback() override
+    {
+        stopTimer();
+        if (onFire != nullptr)
+            onFire();
+    }
+};
+
+//==============================================================================
 CopilotPanel::CopilotPanel()
     : content_ (std::make_unique<ListContent>()),
       modeSwitch_ (modeLabels()),
-      proposalsContent_ (std::make_unique<ProposalsContent>())
+      proposalsContent_ (std::make_unique<ProposalsContent>()),
+      ledgerContent_ (std::make_unique<LedgerContent>()),
+      listTabs_ (juce::StringArray { utf8 (kProposalsCaption), utf8 (kLedgerCaption) }),
+      noticeTimer_ (std::make_unique<NoticeTimer>())
 {
     analyseButton_.setButtonText (utf8 (kButton));
     analyseButton_.setColour (juce::TextButton::textColourOffId, az::theme::accent);
@@ -545,9 +797,33 @@ CopilotPanel::CopilotPanel()
     addChildComponent (dismissAllButton_);
 
     proposalsContent_->onDismiss = [this] (std::uint32_t id) { if (onDismissProposal != nullptr) onDismissProposal (id); };
+    proposalsContent_->onApply = [this] (std::uint32_t id) { if (onApplyProposal != nullptr) onApplyProposal (id); };
     proposalsViewport_.setViewedComponent (proposalsContent_.get(), false);
     proposalsViewport_.setScrollBarsShown (true, false);
     addChildComponent (proposalsViewport_);
+
+    // Lane L3b: the undo ledger.
+    undoAllButton_.setButtonText (utf8 (kUndoAll));
+    undoAllButton_.getProperties().set (juce::Identifier ("azStyle"), "ghost");
+    undoAllButton_.setWantsKeyboardFocus (false);
+    undoAllButton_.setEnabled (false);
+    undoAllButton_.onClick = [this] { if (onUndoAll != nullptr) onUndoAll(); };
+    addChildComponent (undoAllButton_);
+
+    ledgerContent_->onUndo = [this] (std::uint32_t id) { if (onUndoEntry != nullptr) onUndoEntry (id); };
+    ledgerViewport_.setViewedComponent (ledgerContent_.get(), false);
+    ledgerViewport_.setScrollBarsShown (true, false);
+    addChildComponent (ledgerViewport_);
+
+    listTabs_.onSelected = [this] (int index)
+    {
+        activeTab_ = index == 1 ? 1 : 0;
+        userPickedTab_ = true;
+        layoutList();
+    };
+    addChildComponent (listTabs_);
+
+    noticeTimer_->onFire = [this] { setNotice ({}, false); };
 
     setOpaque (true);
     reflectAiMode();
@@ -556,14 +832,110 @@ CopilotPanel::CopilotPanel()
 
 CopilotPanel::~CopilotPanel()
 {
+    noticeTimer_->stopTimer();
     viewport_.setViewedComponent (nullptr, false);
     proposalsViewport_.setViewedComponent (nullptr, false);
+    ledgerViewport_.setViewedComponent (nullptr, false);
 }
 
 //==============================================================================
 // Lane L3a
 juce::String CopilotPanel::actNoteText() { return utf8 (kActNote); }
-juce::String CopilotPanel::proposalsSuffixText() { return utf8 (kViewOnly); }
+
+// Lane L3b: every fixed sentence. Exhaustive switches (no default): a new enumerator is a compiler warning
+// here and a failing loop in the tests, never a blank line on the console.
+juce::String CopilotPanel::undoLabel()        { return utf8 (kUndo); }
+juce::String CopilotPanel::undoAllLabel()     { return utf8 (kUndoAll); }
+juce::String CopilotPanel::ledgerCaption()    { return utf8 (kLedgerCaption); }
+juce::String CopilotPanel::appliedNoticeText()     { return utf8 (kNoticeApplied); }
+juce::String CopilotPanel::undoneNoticeText()      { return utf8 (kNoticeUndone); }
+juce::String CopilotPanel::undoneManyNoticeText (const int count) { return juce::String (count) + utf8 (kNoticeUndoneSuffix); }
+juce::String CopilotPanel::nothingToUndoNoticeText() { return utf8 (kNoticeNothingToUndo); }
+juce::String CopilotPanel::ringingNoticeText()     { return utf8 (kNoticeRinging); }
+juce::String CopilotPanel::undoFailedNoticeText()  { return utf8 (kNoticeUndoFailed); }
+juce::String CopilotPanel::notAppliedNoticeText()  { return utf8 (kNoticeNotApplied); }
+
+juce::String CopilotPanel::refusalText (const AiRefusal refusal)
+{
+    switch (refusal)
+    {
+        case AiRefusal::UnknownNid:             return utf8 (kRefUnknownNid);
+        case AiRefusal::FrequencyMismatch:      return utf8 (kRefFrequencyMismatch);
+        case AiRefusal::NotDetectorOrigin:      return utf8 (kRefNotDetectorOrigin);
+        case AiRefusal::NotDeeper:              return utf8 (kRefNotDeeper);
+        case AiRefusal::BeyondCeiling:          return utf8 (kRefBeyondCeiling);
+        case AiRefusal::MoreThanOneRung:        return utf8 (kRefMoreThanOneRung);
+        case AiRefusal::RingRiskNotLow:         return utf8 (kRefRingRiskNotLow);
+        case AiRefusal::InvalidField:           return utf8 (kRefInvalidField);
+        case AiRefusal::StaleGeneration:        return utf8 (kRefStale);
+        case AiRefusal::EngineNotAuto:          return utf8 (kRefEngineNotAuto);
+        case AiRefusal::Measuring:              return utf8 (kRefMeasuring);
+        case AiRefusal::ModeNotEnabled:         return utf8 (kRefModeNotEnabled);
+        case AiRefusal::ModeBelowAct:           return utf8 (kRefModeBelowAct);
+        case AiRefusal::NoActionTool:           return utf8 (kRefNoActionTool);
+        case AiRefusal::ReleaseRunning:         return utf8 (kRefReleaseRunning);
+        case AiRefusal::HoldActive:             return utf8 (kRefHoldActive);
+        case AiRefusal::ReleaseTooSoon:         return utf8 (kRefReleaseTooSoon);
+        case AiRefusal::TooManyReleasesInTurn:  return utf8 (kRefTooManyReleases);
+    }
+    return utf8 (kNoticeNotApplied);
+}
+
+juce::String CopilotPanel::controllerStatusText (const NotchController::AiApplyStatus status)
+{
+    using S = NotchController::AiApplyStatus;
+    switch (status)
+    {
+        case S::Ok:                return {};
+        case S::NotFound:          return refusalText (AiRefusal::UnknownNid);
+        case S::FrequencyMismatch: return refusalText (AiRefusal::FrequencyMismatch);
+        case S::NotDetectorOrigin: return refusalText (AiRefusal::NotDetectorOrigin);
+        case S::InvalidArgument:   return refusalText (AiRefusal::InvalidField);
+        case S::NotDeeper:         return refusalText (AiRefusal::NotDeeper);
+        case S::BeyondCeiling:     return refusalText (AiRefusal::BeyondCeiling);
+        case S::MoreThanOneRung:   return refusalText (AiRefusal::MoreThanOneRung);
+        case S::RingRiskNotLow:    return refusalText (AiRefusal::RingRiskNotLow);
+        case S::ReleaseRunning:    return refusalText (AiRefusal::ReleaseRunning);
+        case S::HoldActive:        return refusalText (AiRefusal::HoldActive);
+        case S::NotReleasing:      return utf8 (kStNotReleasing);
+        case S::StateChanged:      return utf8 (kStStateChanged);
+        case S::Rejected:          return utf8 (kStRejected);
+    }
+    return utf8 (kNoticeNotApplied);
+}
+
+juce::String CopilotPanel::entryStateText (const AiEntryState state)
+{
+    switch (state)
+    {
+        case AiEntryState::Applied:      return utf8 (kStateApplied);
+        case AiEntryState::Undone:       return utf8 (kStateUndone);
+        case AiEntryState::Superseded:   return utf8 (kStateSuperseded);
+        case AiEntryState::NotUndoable:  return utf8 (kStateNotUndoable);
+    }
+    return {};
+}
+
+// What an entry did, from typed fields only (no model text): "Dao sau notch 247 Hz: -6 -> -12 dB",
+// "Giu notch 247 Hz them 90 s", "Nha notch 247 Hz".
+juce::String CopilotPanel::entrySentence (const AiLedgerEntry& entry)
+{
+    const auto hz = NotchListPanel::formatFrequency (entry.proposal.expectHz);
+    const auto arrow = juce::String::charToString ((juce::juce_wchar) 0x2192);
+    switch (entry.proposal.tool)
+    {
+        case AiProposal::Tool::Deepen:
+            return utf8 (kDeepen) + hz + ": " + NotchListPanel::formatDepthDb ((float) entry.fromDb)
+                   + " " + arrow + " " + NotchListPanel::formatDepthDb ((float) entry.toDb);
+        case AiProposal::Tool::Hold:
+            return utf8 (kHold) + hz + utf8 (kHoldMore) + juce::String (entry.proposal.holdSeconds) + " s";
+        case AiProposal::Tool::Release:
+            return utf8 (kRelease) + hz;
+        case AiProposal::Tool::NoAction:
+            return {};
+    }
+    return {};
+}
 
 juce::String CopilotPanel::modeLabel (const AiMode mode)
 {
@@ -635,18 +1007,69 @@ void CopilotPanel::setSupervisorStatus (const juce::String& text)
     layoutChip();
 }
 
-void CopilotPanel::setProposals (const std::vector<ShownProposal>& proposals)
+void CopilotPanel::setProposals (const std::vector<ShownProposal>& proposals,
+                                 const std::vector<AiSupervisor::ApplyVerdict>& verdicts)
 {
     if (proposalsContent_->sameAs (proposals))
+    {
+        // Same rows: only the buttons' enabled state and the reason lines may differ (in place).
+        if (proposalsContent_->updateVerdicts (verdicts))
+            layoutList();
         return;
-    proposalsContent_->setProposals (proposals);
-    layoutList();
+    }
+    proposalsContent_->setProposals (proposals, verdicts);
+    refreshLayoutAfterListChange();
+}
+
+void CopilotPanel::setLedger (const std::vector<AiLedgerEntry>& entries)
+{
+    bool anyApplied = false;
+    for (const auto& e : entries)
+        anyApplied = anyApplied || e.state == AiEntryState::Applied;
+    undoAllButton_.setEnabled (anyApplied);
+
+    if (ledgerContent_->sameAs (entries))
+        return;
+    ledgerContent_->setEntries (entries);
+    refreshLayoutAfterListChange();
+}
+
+// A list gained its first row or lost its last: the explainer line comes or goes, which moves
+// every row below it, so the whole panel is laid out again (cheap). Otherwise only the list.
+void CopilotPanel::refreshLayoutAfterListChange()
+{
+    const bool now = proposalsContent_->rowCount() > 0 || ledgerContent_->rowCount() > 0;
+    if (now != actionable_)
+    {
+        actionable_ = now;
+        resized();
+    }
+    else
+    {
+        layoutList();
+    }
+}
+
+void CopilotPanel::setNotice (const juce::String& text, const bool warning)
+{
+    noticeText_ = text;
+    noticeWarning_ = warning;
+    if (text.isNotEmpty())
+        noticeTimer_->startTimer (8000);
+    else
+        noticeTimer_->stopTimer();
+    repaint (statusBounds_);
 }
 
 int CopilotPanel::getProposalRowCountForTest() const { return proposalsContent_->rowCount(); }
 juce::String CopilotPanel::getProposalSentenceForTest (const int row) const { return proposalsContent_->sentence (row); }
 juce::TextButton* CopilotPanel::getApplyButtonForTest (const int row) { return proposalsContent_->applyButton (row); }
 juce::TextButton* CopilotPanel::getDismissButtonForTest (const int row) { return proposalsContent_->dismissButton (row); }
+juce::String CopilotPanel::getProposalRefusalSentenceForTest (const int row) const { return proposalsContent_->reason (row); }
+int CopilotPanel::getLedgerRowCountForTest() const { return ledgerContent_->rowCount(); }
+juce::String CopilotPanel::getLedgerSentenceForTest (const int row) const { return ledgerContent_->sentence (row); }
+std::uint32_t CopilotPanel::getLedgerRowIdForTest (const int row) const { return ledgerContent_->idAt (row); }
+juce::TextButton* CopilotPanel::getUndoButtonForTest (const int row) { return ledgerContent_->undoButton (row); }
 
 juce::String CopilotPanel::statusTextFor (const State s, const int count)
 {
@@ -862,7 +1285,9 @@ void CopilotPanel::resized()
         }
     }
 
-    explainerBounds_ = area.removeFromTop (explainerHeightFor (getWidth()));
+    // While there is something to act on (a proposal or an undoable entry) the one-line
+    // explainer gives its row to the list: the panel is short and the list scrolls.
+    explainerBounds_ = actionable_ ? juce::Rectangle<int>() : area.removeFromTop (explainerHeightFor (getWidth()));
     if (noteDropped)
     {
         // Too narrow for the label beside the switch: one extra dim line in the explainer band.
@@ -905,44 +1330,105 @@ void CopilotPanel::layoutChip()
 // neither push it out of the panel nor overlap the model/token footer. The
 // proposals section (lane L3a) is carved off the TOP of the same area with a
 // cap: the answer area keeps its minimum, and the proposals scroll when short.
+// Which of the two lists the shared area shows: the only non-empty one; with both, the one the
+// operator last picked (proposals until they pick). The switch's segments follow the lists.
+void CopilotPanel::chooseTab()
+{
+    const bool hasProposals = proposalsContent_->rowCount() > 0;
+    const bool hasLedger = ledgerContent_->rowCount() > 0;
+    if (! (hasProposals && hasLedger))
+        userPickedTab_ = false;
+    if (hasProposals && hasLedger)
+        activeTab_ = userPickedTab_ ? activeTab_ : 0;
+    else if (hasLedger)
+        activeTab_ = 1;
+    else
+        activeTab_ = 0;
+    listTabs_.setSelectedIndex (activeTab_);
+    listTabs_.getSegmentForTest (0).setEnabled (hasProposals);
+    listTabs_.getSegmentForTest (1).setEnabled (hasLedger);
+}
+
 void CopilotPanel::layoutList()
 {
     auto area = listArea_;
     cautionBounds_ = {};
     proposalsArea_ = {};
     proposalsHeadingBounds_ = {};
+    ledgerArea_ = {};
 
-    const int proposalCount = proposalsContent_->rowCount();
-    if (proposalCount > 0 && area.getHeight() > kProposalHeadingHeight)
+    // The proposals and the undo ledger share ONE list area (lane L3b: at 1440x920 the whole list
+    // area of the panel is 68 px, so two stacked sections cannot both be usable). A two-segment
+    // switch in the heading row picks which one is shown; the answer / findings list keeps
+    // kMinListHeight before the section grows past its minimum (heading + one whole row).
+    // Nothing here depends on the AI mode: the ledger shows whenever it has an entry.
+    const int scrollbar = proposalsViewport_.getScrollBarThickness();
+    const int propRows = proposalsContent_->rowCount();
+    const int ledgerRows = ledgerContent_->rowCount();
+    chooseTab();
+    const bool showProposalsList = (propRows > 0 || ledgerRows > 0) && activeTab_ == 0;
+    const bool showLedgerList = (propRows > 0 || ledgerRows > 0) && activeTab_ == 1;
+    const int avail = area.getHeight();
+
+    int sectionH = 0;
+    if ((showProposalsList || showLedgerList) && avail > kProposalHeadingHeight)
     {
-        const int scrollbar = proposalsViewport_.getScrollBarThickness();
-        proposalsContent_->layoutForWidth (area.getWidth() - scrollbar);
-        const int contentH = proposalsContent_->getHeight();
+        if (showProposalsList)
+            proposalsContent_->layoutForWidth (area.getWidth() - scrollbar);
+        else
+            ledgerContent_->layoutForWidth (area.getWidth() - scrollbar);
 
-        const int avail = area.getHeight();
-        const int cap = content_->hasContent()
-                            ? juce::jmax (kProposalHeadingHeight + kMinProposalsRows, avail - kMinListHeight)
-                            : avail;   // nothing below to protect: the list may use the whole area
-        const int wanted = juce::jmin (kProposalHeadingHeight + contentH, cap,
-                                       content_->hasContent() ? avail - kMinMainListHeight : avail);
-        if (wanted > kProposalHeadingHeight)
+        const int firstRow = showProposalsList ? proposalsContent_->firstRowHeight() : ledgerContent_->firstRowHeight();
+        const int content = showProposalsList ? proposalsContent_->getHeight()
+                                              : juce::jmin (ledgerContent_->getHeight(), kLedgerMaxContentHeight);
+        const int minH = kProposalHeadingHeight + firstRow;
+        const int wantH = kProposalHeadingHeight + content;
+        const int mainNice = content_->hasContent() ? kMinListHeight : 0;
+        sectionH = juce::jmin (minH, avail);
+        sectionH += juce::jmin (juce::jmax (0, avail - sectionH - mainNice), wantH - sectionH);
+    }
+
+    const bool showSection = sectionH > kProposalHeadingHeight;
+    if (showSection)
+    {
+        auto section = area.removeFromTop (sectionH);
+        proposalsHeadingBounds_ = section.removeFromTop (kProposalHeadingHeight);
+        (showProposalsList ? proposalsArea_ : ledgerArea_) = section;
+        if (showProposalsList)
         {
-            proposalsArea_ = area.removeFromTop (wanted);
-            proposalsHeadingBounds_ = proposalsArea_.removeFromTop (kProposalHeadingHeight);
-            // Same bounds, now scrolling: ScrollBar-wide gutter handled by the viewport.
-            proposalsViewport_.setBounds (proposalsArea_);
+            proposalsViewport_.setBounds (section);
             proposalsContent_->layoutForWidth (proposalsViewport_.getWidth() - scrollbar);
         }
+        else
+        {
+            ledgerViewport_.setBounds (section);
+            ledgerContent_->layoutForWidth (ledgerViewport_.getWidth() - scrollbar);
+        }
     }
-    const bool showProposals = ! proposalsArea_.isEmpty();
-    proposalsViewport_.setVisible (showProposals);
-    dismissAllButton_.setVisible (showProposals && proposalCount >= 2);
-    if (showProposals)
+    proposalsViewport_.setVisible (showSection && showProposalsList);
+    ledgerViewport_.setVisible (showSection && showLedgerList);
+    if (! (showSection && showProposalsList))
+        proposalsViewport_.setBounds ({});
+    if (! (showSection && showLedgerList))
+        ledgerViewport_.setBounds ({});
+
+    // Heading row: the switch at the left, the list's own "all" button at the right.
+    listTabs_.setVisible (showSection);
+    dismissAllButton_.setVisible (showSection && showProposalsList && propRows >= 2);
+    undoAllButton_.setVisible (showSection && showLedgerList);
+    if (showSection)
     {
-        const int w = juce::roundToInt (az::theme::stringWidth (az::theme::monoFont (az::theme::chipFontSize),
-                                                                 utf8 (kDismissAll))) + 18;
-        dismissAllButton_.setBounds (proposalsHeadingBounds_.withTrimmedRight ((int) kRightPad)
-                                         .removeFromRight (w).withSizeKeepingCentre (w, kButtonHeight));
+        auto heading = proposalsHeadingBounds_.withTrimmedLeft ((int) kLeftPad).withTrimmedRight ((int) kRightPad);
+        const int switchW = juce::jmin (listTabs_.getPreferredWidth(), heading.getWidth());
+        listTabs_.setBounds (heading.removeFromLeft (switchW).withSizeKeepingCentre (switchW, kSwitchHeight));
+
+        const auto fitButton = [&] (juce::TextButton& button, const char* text)
+        {
+            const int w = juce::roundToInt (az::theme::stringWidth (az::theme::monoFont (az::theme::chipFontSize), utf8 (text))) + 18;
+            button.setBounds (heading.removeFromRight (w).withSizeKeepingCentre (w, kButtonHeight));
+        };
+        fitButton (dismissAllButton_, kDismissAll);
+        fitButton (undoAllButton_, kUndoAll);   // only one of the two is ever visible
     }
 
     if (state_ == State::answer && ! area.isEmpty())
@@ -993,35 +1479,31 @@ void CopilotPanel::paint (juce::Graphics& g)
     const bool problem = state_ == State::sidecarMissing || state_ == State::timedOut
                          || state_ == State::failed || state_ == State::blocked
                          || state_ == State::askFailed || state_ == State::needsSetup;
-    g.setColour (problem ? warn : dim);
+    // Lane L3b: the outcome of the last APPLY / UNDO click replaces the status line (and the chip)
+    // for a few seconds: one fixed sentence, never model text.
+    const bool noticeShown = noticeText_.isNotEmpty();
+    g.setColour (noticeShown ? (noticeWarning_ ? warn : text) : (problem ? warn : dim));
     g.setFont (baseFont (13.0f));
-    g.drawText (statusText_, statusTextBounds_, juce::Justification::centredLeft, true);
+    g.drawText (noticeShown ? noticeText_ : statusText_,
+                noticeShown ? statusBounds_.withTrimmedLeft ((int) kLeftPad).withTrimmedRight ((int) kRightPad) : statusTextBounds_,
+                juce::Justification::centredLeft, true);
 
     // The supervisor chip: text straight from AiSupervisor::statusText().
-    if (chipText_.isNotEmpty() && ! chipBounds_.isEmpty())
+    if (! noticeShown && chipText_.isNotEmpty() && ! chipBounds_.isEmpty())
     {
         g.setColour (dim);
         g.setFont (baseFont (kExplainerSize));
         g.drawText (chipText_, chipBounds_, juce::Justification::centredRight, true);
     }
 
-    if (! proposalsArea_.isEmpty())
+    // The heading row's own rule and the list's bottom rule (lane L3b: the switch is a child, so
+    // nothing is drawn here but the lines).
+    if (! proposalsHeadingBounds_.isEmpty())
     {
-        // The heading is drawn directly: drawCaption() upper-cases with the
-        // locale's tables, which is not safe for Vietnamese letters.
-        g.setColour (dim);
-        g.setFont (legendFont (captionFontSize, true, trackingCaption));
-        const auto headingFont = legendFont (captionFontSize, true, trackingCaption);
-        const auto headingArea = proposalsHeadingBounds_.withTrimmedLeft ((int) kLeftPad);
-        g.drawText (utf8 (kProposalsCaption), headingArea, juce::Justification::centredLeft, false);
-
-        // Why the APPLY buttons are disabled, without a tooltip.
-        const int captionW = juce::roundToInt (stringWidth (headingFont, utf8 (kProposalsCaption))) + 10;
-        g.setFont (baseFont (kExplainerSize));
-        g.drawText (proposalsSuffixText(), headingArea.withTrimmedLeft (captionW).withTrimmedRight (110),
-                    juce::Justification::centredLeft, true);
+        const auto listArea = proposalsArea_.isEmpty() ? ledgerArea_ : proposalsArea_;
         g.setColour (shade);
-        g.fillRect (proposalsArea_.getX(), proposalsArea_.getBottom() - 1, proposalsArea_.getWidth(), 1);
+        g.fillRect (proposalsHeadingBounds_.getX(), (listArea.isEmpty() ? proposalsHeadingBounds_.getBottom() : listArea.getBottom()) - 1,
+                    proposalsHeadingBounds_.getWidth(), 1);
     }
 
     if (! cautionBounds_.isEmpty())
