@@ -21,3 +21,12 @@
 - **Hạn chế `tick()` 500 ms:** test gọi đồng hồ giao diện nhiều lần rồi `requestManualCall` + tick phải đợi > 500 ms thật.
 - **Fuzz:** lượt gọi tự động mà test đếm là "thủ công" làm lệch bộ đếm hỏng liên tiếp; lấy `consecutiveFailuresForTest()` của chính supervisor thay vì tự đếm. Heredoc bash có dấu nháy đơn trong văn bản làm bash báo "unexpected EOF": ghi file bằng Write.
 
+## Vòng sửa phase review (D21, cùng ngày)
+- **Cầu dao đếm theo NGUỒN GỐC của hành động, không theo chế độ hiện tại của người dùng.** Bộ đếm hoàn tác chỉ chạy khi chế độ hiệu lực là Act nên "BYPASS / GỢI Ý -> HOÀN TÁC HẾT AI -> AUTO -> TỰ LÁI" né được; khoá phải đặt ngay lúc hoàn tác, ở mọi chế độ.
+- **Khoá theo chỗ phải khớp độ mịn mà controller đặt notch:** slot LINKED đặt MỘT notch mỗi làn, nên khoá có làn trong khoá = người dùng "không" với notch trái mà bản sinh đôi phải vẫn được AI đào. Dấu khoá cũng không được lấy từ trường do model ghi (`expect_hz` lệch tới một bin): đọc tần số SỐNG từ controller dưới khoá của nó (`AiApplyResult::hz`).
+- **Reclamp cũng "rửa" độ sâu của AI, không chỉ bộ nhớ phòng:** reclamp trả về `deepestDb` mà `retuneNotch` đã hạ, và dòng `notch_retune` ghi tác giả `detector`. Cờ nguồn gốc (`aiAssist`) phải đi cùng cả `notch_set` (từ bộ nhớ) lẫn `notch_retune` (reclamp); `logstats` phải bỏ cả hai khỏi `detector_deepest_db`.
+- **Test thuộc tính phải có oracle ĐỘC LẬP với bản ghi của đối tượng được kiểm:** oracle giữ lịch sử (chỗ = tần số controller báo, bỏ làn, bin ±1) riêng và chỉ khẳng định "phải từ chối"; chạy ĐỎ khi hoàn nguyên tạm hai sửa, nên răng là thật. Ngưỡng "đã chạm giới hạn đủ nhiều" đặt theo số đo (34 lần) chứ không theo ước đoán (40 sai).
+- **Harness một-làn dựng bằng `primeAndPlace` đặt notch ở CẢ HAI làn (mono = linked):** test reclamp chọn sự kiện phải lọc `lane == 0 && index == slot`, nếu không bắt nhầm sự kiện của làn kia.
+- **U+00C3 (`Ã`) là chữ thật trong "ĐÃ ÁP DỤNG":** không dùng nó làm dấu hiệu mojibake cho câu có "ĐÃ"; chỉ U+FFFD.
+- **Kiểm đột biến cho test viết sau mã:** hai sửa GUI (F4, F8) viết mã trước test; vô hiệu tạm hai hàm mới, dựng lại, thấy hai test đỏ, hoàn nguyên, dựng lại xanh (không có commit đột biến).
+- **Bẫy công cụ lặp lại:** heredoc bash / chuỗi Python có `\\x`, `\f` bị xử lý backslash (thành ký tự điều khiển hình thang); ghi file có backslash bằng Write, hoặc `chr(92)`; mọi lần sửa file CRLF dùng `newline=''` và giữ `\r\n`.

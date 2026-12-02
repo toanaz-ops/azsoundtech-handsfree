@@ -163,7 +163,7 @@ làn 1 (`SpectrumView.cpp:1508-1549`). Không thêm màu; tác giả đọc đư
 ## 7. Log — schema 4
 
 `session_start`: `log_schema: 4`, `ai_mode`, (C2) `nn_authority`. `notch_set` / `notch_retune` / `notch_clear`:
-thêm `author`, `nid`; (C2) `nn_assist: "depth"|"persist"`. Sự kiện mới: `ai_mode`, `ai_call` (trigger, gen, ms,
+thêm `author`, `nid`; (C2) `nn_assist: "depth"|"memory"`; (L3c, D21.3) `ai_assist: "memory"` trên `notch_set` (độ sâu khởi điểm do bộ nhớ phòng trả lại là độ sâu một lần áp dụng AI đã đào) và `ai_assist: "reclamp"` trên `notch_retune` (reclamp về độ sâu đó) — chỉ ghi nhận nguồn gốc, độ sâu không đổi; `logstats.py` không tính dòng đó vào `detector_deepest_db`. Sự kiện mới: `ai_mode`, `ai_call` (trigger, gen, ms,
 status, usage), `ai_proposal`, `ai_decision`. `tools/logstats.py`, luật của `copilot.py` và
 `tools/nn/dataset.py` chỉ đếm `author == "detector"` trừ khi nói khác (D8).
 
