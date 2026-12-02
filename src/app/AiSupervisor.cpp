@@ -421,7 +421,7 @@ void AiSupervisor::noteWorldEvent (AiDemotion cause)
         cancelWorld();
 }
 
-// Act -> Suggest for the rest of the session. ONE path: the requested mode itself moves (so the switch, the
+// Act -> Suggest (for the rest of the session only when the cause is a judgement breaker, D20). ONE path: the requested mode itself moves (so the switch, the
 // settings and the log all say the same thing -- a switch that says TU LAI over a Suggest supervisor is the
 // lie D13 refused), and the pause counter is NOT reset (a failure demotion keeps its pause).
 void AiSupervisor::demoteAct (AiDemotion cause)
@@ -439,11 +439,28 @@ void AiSupervisor::demoteAct (AiDemotion cause)
     changed();
 }
 
+// F1 (phase review): the count is the operator's judgement of what the AI did by itself, so it must not depend on the
+// mode the operator happens to be in when taking it back. "BYPASS (or GOI Y) -> UNDO ALL AI -> AUTO -> TU LAI" used
+// to walk around the old Act-only check. In Act: the usual demotion. Otherwise there is nothing to demote, so the
+// sticky lock is set here, with the same reason, and Act cannot be selected again this session.
 void AiSupervisor::checkUndoBreaker()
 {
-    if (effectiveLlmMode() == AiMode::Act
-        && ledger_.autonomousUndosSince (kAiUndoBreakerWindowMs) >= kAiUndoBreakerCount)
+    if (ledger_.autonomousUndosSince (kAiUndoBreakerWindowMs) < kAiUndoBreakerCount)
+        return;
+    if (requested_ == AiMode::Act)
+    {
         demoteAct (AiDemotion::HumanUndos);
+        return;
+    }
+    if (actLocked_)
+        return;
+    actLocked_ = true;
+    lastDemotion_ = AiDemotion::HumanUndos;
+    auto v = aiModeEventToVar (requested_, effectiveLlmMode(), effectiveNetworkMode());
+    if (auto* o = v.getDynamicObject())
+        o->setProperty ("cause", juce::String (aiDemotionName (AiDemotion::HumanUndos)));
+    log (v);
+    changed();
 }
 
 AiAutonomyView AiSupervisor::autonomyViewFor (const AiStateSnapshot& state) const

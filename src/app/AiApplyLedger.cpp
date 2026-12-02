@@ -119,6 +119,10 @@ AiApplyLedger::ApplyOutcome AiApplyLedger::apply (const AiProposal& proposal, st
     e.priorDeepestDb = r.priorDeepestDb;
     e.priorReleasedSteps = r.priorReleasedSteps;
     e.revision = r.revision;
+    // F5: the place stamps carry the notch's LIVE frequency (the controller read it under its lock), never the
+    // model's expect_hz: that one may be a bin off, and a stamp a bin off is a place the operator never meant.
+    const float placeHz = std::isfinite (r.hz) && r.hz > 0.0 ? (float) r.hz : proposal.expectHz;
+    e.placeHz = placeHz;
     entries_.push_back (e);
     trim();
 
@@ -127,9 +131,9 @@ AiApplyLedger::ApplyOutcome AiApplyLedger::apply (const AiProposal& proposal, st
         pruneAutonomy (e.appliedMs);
         autoApplied_.push_back ({ e.appliedMs, slot, localNid, proposal.tool, generation });
         if (proposal.tool == Tool::Deepen)
-            autoDeepens_.push_back ({ slot, e.lane, proposal.expectHz, e.appliedMs });
+            autoDeepens_.push_back ({ slot, e.lane, placeHz, e.appliedMs });
         if (proposal.tool == Tool::Hold)
-            autoHolds_.push_back ({ slot, e.lane, proposal.expectHz, e.appliedMs });
+            autoHolds_.push_back ({ slot, e.lane, placeHz, e.appliedMs });
     }
 
     if (proposal.tool == Tool::Release)
@@ -184,7 +188,7 @@ AiApplyLedger::UndoOutcome AiApplyLedger::finishUndo (AiLedgerEntry& e, Status s
             // while, and the undo counts toward the circuit breaker (the supervisor reads it).
             const auto t = now();
             pruneAutonomy (t);
-            offLimits_.push_back ({ e.slot, e.lane, e.proposal.expectHz, t + kAiUndoOffLimitsMs });
+            offLimits_.push_back ({ e.slot, e.lane, e.placeHz, t + kAiUndoOffLimitsMs });
             autoUndoMs_.push_back (t);
         }
     }
@@ -429,11 +433,14 @@ void AiApplyLedger::pruneAutonomy (std::int64_t nowMs)
                       offLimits_.end());
 }
 
-// Same notch = same slot, same lane, bin index within one of each other. Keyed by place, not by nid: a notch
-// that was released and re-placed at the same bin is the same notch to the operator who said no to it.
-bool AiApplyLedger::sameNotch (const NotchStamp& s, int slot, int lane, float hz) const
+// Same place = same slot, bin index within one of each other, THE LANE IGNORED (phase review F2). Keyed by place,
+// not by nid: a notch that was released and re-placed at the same bin is the same notch to the operator who said
+// no to it, and on a linked stereo slot the left and the right notch of a pair are one notch to the operator
+// (the controller places one per lane). Strictly tighter than the lane-keyed form it replaces. The lane stays in
+// the stamp (it is logged), but never in the comparison.
+bool AiApplyLedger::sameNotch (const NotchStamp& s, int slot, int /*lane*/, float hz) const
 {
-    if (s.slot != slot || s.lane != lane)
+    if (s.slot != slot)
         return false;
     const double bin = binHz_ > 0.0 ? binHz_ : 23.4375;
     return std::llabs (std::llround ((double) s.hz / bin) - std::llround ((double) hz / bin)) <= 1;

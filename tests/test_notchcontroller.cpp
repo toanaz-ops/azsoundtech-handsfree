@@ -1,5 +1,6 @@
 // tests/test_notchcontroller.cpp
 #include <gtest/gtest.h>
+#include "app/AiAction.h"
 #include "app/EmbeddedClassifier.h"
 #include "app/NotchController.h"
 #include "dsp/PeakinessAnalyzer.h"
@@ -5597,4 +5598,129 @@ TEST (Authorship, SnapshotCarriesPlacedByLastChangedByAndNid)
     EXPECT_EQ (after.lastChangedBy, Author::Detector);
     EXPECT_EQ (after.nid, llm.nid);
     EXPECT_FLOAT_EQ (after.depthDB, -6.0f);
+}
+
+// ---------------------------------------------------------------------------
+// Phase review F3: depth the AI earned (retuneNotch, either source) must not come back as detector evidence.
+// Mirror of the C2 `nn_assist: "memory"` pattern: the notch remembers that the AI deepened it, the room memory
+// carries the flag, and the re-placement (or the reclamp) is stamped `aiAssist`. ATTRIBUTION ONLY: same depths.
+// ---------------------------------------------------------------------------
+namespace
+{
+struct AiChain
+{
+    std::vector<NotchController::NotchEvent> first, second;
+    double secondDepth = 0.0;
+};
+
+AiChain aiDeepenReleaseReplace (bool aiDeepen)
+{
+    AiChain r;
+    Recorder events;
+    Harness h;
+    h.controller.setEventSink (events.sink());
+    h.controller.setCandidateClassifier (makeShadowClassifier (ShadowVariant::ForcedHigh));
+    h.controller.setNetworkActs (false, 0.9f);   // the network plays no part here
+    h.controller.setDetectionActive (true);
+    const int slot = primeAndPlaceSlowly (h);
+    EXPECT_GE (slot, 0);
+    if (slot < 0)
+        return r;
+    r.first = events.events;
+    const auto* set = firstSet (r.first);
+    EXPECT_NE (set, nullptr);
+    if (set == nullptr)
+        return r;
+    if (aiDeepen)
+    {
+        const auto res = h.controller.retuneNotch (set->nid, (double) set->hz, NotchController::kDepthLadderDb[1], Author::Llm);
+        EXPECT_TRUE (res.ok());
+    }
+    NoiseSource quiet;
+    const int cap = (int) ((NotchController::kReleaseFirstMs + 4 * NotchController::kReleaseStepMs) / kBlockMs);
+    for (int i = 0; i < cap && h.controller.activeForTest (0, slot); ++i)
+        pump (h, quiet.hop());
+    EXPECT_FALSE (h.controller.activeForTest (0, slot));
+    if (! aiDeepen)   // control: the same depth in the memory, written by hand, from a notch the AI never touched
+        h.controller.rememberReleaseForTest (0, (double) set->hz, NotchController::kDepthLadderDb[1], false);
+    const std::size_t mark = events.events.size();
+    RampSineSource ramp;
+    for (int i = 0; i < 150; ++i)
+    {
+        pump (h, ramp.hop());
+        bool placed = false;
+        for (std::size_t k = mark; k < events.events.size(); ++k)
+            placed = placed || events.events[k].kind == NotchController::NotchEvent::Kind::Set;
+        if (placed)
+            break;
+    }
+    for (std::size_t k = mark; k < events.events.size(); ++k)
+        r.second.push_back (events.events[k]);
+    if (const auto* s2 = firstSet (r.second))
+        r.secondDepth = (double) s2->depthDb;
+    return r;
+}
+} // namespace
+
+TEST (AiAttribution, ARePlacementFromTheMemoryOfAnAiDeepenedNotchIsStampedAiAssistAndChangesNoDepth)
+{
+    const auto ai = aiDeepenReleaseReplace (true);
+    const auto control = aiDeepenReleaseReplace (false);
+    const auto* a = firstSet (ai.second);
+    const auto* b = firstSet (control.second);
+    ASSERT_NE (a, nullptr) << "the howl was placed a second time";
+    ASSERT_NE (b, nullptr);
+    EXPECT_FLOAT_EQ (a->depthDb, (float) NotchController::kDepthLadderDb[1]) << "memory handed back the AI's -12";
+    EXPECT_TRUE (sameSetExceptAttribution (*a, *b)) << "nothing but the attribution differs";
+    EXPECT_EQ (ai.secondDepth, control.secondDepth);
+    EXPECT_TRUE (a->aiAssist);
+    EXPECT_FALSE (b->aiAssist) << "the same depth from a notch the AI never touched is the detector's";
+    EXPECT_EQ (a->author, Author::Detector) << "who placed it does not change; only the evidence is tagged";
+    EXPECT_FALSE (firstSet (ai.first)->aiAssist) << "the first placement was the detector's, untouched";
+}
+
+// A reclamp returns the notch to deepestDb, which the AI lowered: the Retune line carries the same stamp.
+TEST (AiAttribution, AReclampToADepthTheAiEarnedIsStampedAiAssist)
+{
+    for (const bool aiDeepen : { true, false })
+    {
+        Recorder events;
+        Harness h;
+        h.controller.setEventSink (events.sink());
+        h.controller.setDetectionActive (true);
+        h.controller.setNotchDefaults (30.0, -24.0);
+        int slot = -1;
+        ASSERT_NO_FATAL_FAILURE (primeAndPlace (h, slot));
+        ASSERT_GE (slot, 0);
+        const auto* set = firstSet (events.events);
+        ASSERT_NE (set, nullptr);
+        const double hz = (double) set->hz;
+        const double d0 = h.controller.depthDbForTest (0, slot);
+        double target = d0;   // control: the detector's own depth, nothing deepened
+        if (aiDeepen)
+        {
+            const auto next = aiNextRungDb (d0, h.controller.ceilingDbForTest (0, slot));
+            ASSERT_TRUE (next.has_value());
+            target = *next;
+            ASSERT_TRUE (h.controller.retuneNotch (set->nid, hz, target, Author::Llm).ok());
+        }
+        ASSERT_DOUBLE_EQ (h.controller.deepestDbForTest (0, slot), target);
+        NoiseSource quiet;
+        pumpQuietFor (h, quiet, 31000.0);   // the first release rung (30 s): one rung back, releasedSteps 1
+        ASSERT_TRUE (h.controller.activeForTest (0, slot));
+        ASSERT_EQ (h.controller.releasedStepsForTest (0, slot), 1);
+        const std::size_t mark = events.events.size();
+        SineSource tone;
+        for (int i = 0; i < 12 && h.controller.depthDbForTest (0, slot) > target; ++i)
+            pump (h, tone.hop());
+        const NotchController::NotchEvent* reclamp = nullptr;
+        for (std::size_t k = mark; k < events.events.size(); ++k)
+            if (events.events[k].kind == NotchController::NotchEvent::Kind::Retune
+                && events.events[k].retuneReason == NotchController::RetuneReason::Reclamp
+                && events.events[k].lane == 0 && events.events[k].index == slot)
+                reclamp = &events.events[k];
+        ASSERT_NE (reclamp, nullptr) << "the howl came back and the notch reclamped";
+        EXPECT_FLOAT_EQ (reclamp->depthDb, (float) target);
+        EXPECT_EQ (reclamp->aiAssist, aiDeepen) << (aiDeepen ? "AI-earned depth, stamped" : "control: detector-earned, untouched");
+    }
 }

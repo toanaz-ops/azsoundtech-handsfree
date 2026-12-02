@@ -251,11 +251,13 @@ public:
 
     /** Lane L3c: a world-changing event WITH its cause (device restart, preset load, CLEAR ALL, engine mode,
         lane M measuring). Does what invalidate() does and, while the effective LLM mode is Act, also demotes it to
-        Suggest for the rest of the session (a visible, logged circuit breaker). MainComponent calls this at those
+        Suggest (a visible, logged circuit breaker). D20: these situational demotions are re-enterable by the
+        operator; only the judgement breakers (3 failed turns, 3 human undos) lock Act for the session. MainComponent calls this at those
         sites; invalidate() alone (mode changes, consent withdrawal, tests) never demotes. */
     void noteWorldEvent (AiDemotion cause);
 
-    /** Lane L3c: true once a circuit breaker took Act away: it cannot be selected again until the app restarts. */
+    /** Lane L3c: true once a JUDGEMENT breaker (3 failed turns / 3 human undos of autonomous entries, in ANY mode)
+        took Act away: it cannot be selected again until the app restarts. */
     [[nodiscard]] bool actLocked() const noexcept { return actLocked_; }
     [[nodiscard]] std::optional<AiDemotion> lastDemotion() const noexcept { return lastDemotion_; }
     /** Called (message thread) AFTER the mode was set to Suggest and the `ai_mode` line was written. */
@@ -279,8 +281,8 @@ public:
 
     // --- lane L3b: apply and undo (message thread) ---------------------------
     // The ONLY way a proposal changes a notch. Part 2's APPLY button calls
-    // applyShownProposal (id, HumanClick); the self-apply source (lane L3c: onResult
-    // calls it with Autonomous, in Act only) is refused below Act and held to the
+    // applyShownProposal (id) (a human click); the self-apply source (lane L3c: onResult
+    // applies with Autonomous, in Act only) is refused below Act and held to the
     // autonomous limits of validateApply.
     //
     // Re-reads the live state NOW (not the last tick's), runs validateApply, then the
@@ -374,7 +376,7 @@ private:
     void cancelWorld();                         // generation + epoch bump, cancels the call in flight (no demotion)
     AiApplyLedger::ApplyOutcome applyImpl (std::uint32_t proposalId, AiApplySource source);
     void demoteAct (AiDemotion cause);          // Act -> Suggest (for the rest of the session only when sticky)
-    void checkUndoBreaker();
+    void checkUndoBreaker();                    // F1: counts human undos of AUTONOMOUS entries in any mode; trips the sticky lock
     [[nodiscard]] AiAutonomyView autonomyViewFor (const AiStateSnapshot& state) const;
 
     Environment env_;

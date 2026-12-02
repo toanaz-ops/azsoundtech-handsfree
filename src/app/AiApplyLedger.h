@@ -60,6 +60,7 @@ struct AiLedgerEntry
     double        fromDb = 0.0, toDb = 0.0, priorDeepestDb = 0.0;
     int           priorReleasedSteps = 0;
     std::uint32_t revision = 0;
+    float         placeHz = 0.0f;       // the notch's LIVE frequency at apply time (what the place limits are stamped with)
 };
 
 class AiApplyLedger
@@ -129,8 +130,9 @@ public:
     /** Fills the autonomy fields of `policy` for a proposal addressing `globalNid` from the call `generation`. */
     void fillAutonomy (AiPolicyState& policy, std::uint32_t globalNid, std::uint32_t generation,
                        int lane, float hz) const;
-    /** D20: the rolling per-notch limits are keyed by (slot, lane, bin +-1), not by nid, so a notch released and
-        re-placed at the same bin inherits them. `binHz` is the analyser's bin width (0 = unknown: 23.4375). */
+    /** D20 + phase review F2: the rolling per-place limits are keyed by (slot, bin +-1), the lane ignored and not by
+        nid, so a notch released and re-placed at the same bin inherits them, and the right twin of a linked pair
+        inherits the left one's. The stamps carry the notch's live frequency (F5). `binHz` is the analyser's bin width (0 = unknown: 23.4375). */
     void setBinHz (double binHz) noexcept { binHz_ = binHz; }
     /** Human undos of AUTONOMOUS entries in the last `windowMs` (the circuit breaker's count). */
     [[nodiscard]] int autonomousUndosSince (std::int64_t windowMs) const;

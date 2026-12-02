@@ -922,6 +922,68 @@ TEST (LlmAct, CircuitBreakerDemotesStickyOnThreeHumanUndosInTenMinutes)
     expectDemoted (r, AiDemotion::HumanUndos, "human_undos", true);
 }
 
+// F1 (phase review): the breaker used to fire only inside an undo call while the effective mode was Act, so
+// "BYPASS (or GOI Y) -> UNDO ALL AI -> AUTO -> TU LAI" re-armed Act with the count spent. Human undos of
+// autonomous entries now count in ANY mode and trip the sticky lock at undo time.
+namespace
+{
+std::vector<std::uint32_t> applyThreeAutonomous (ActRig& r)
+{
+    std::vector<std::uint32_t> entries;
+    for (int i = 0; i < 3; ++i)
+    {
+        const auto out = r.autonomous (r.show (ActRig::deepenP (r.nidAt (0, i), kHz[i], r.rungFor (i)), (std::uint32_t) (90 + i / 2)));
+        EXPECT_TRUE (out.applied) << i;
+        entries.push_back (out.entryId);
+    }
+    return entries;
+}
+} // namespace
+
+TEST (LlmAct, UndoBreakerTripsEvenWhenActWasAlreadyDemotedByBypass)
+{
+    ActRig r;
+    eightNotches (r);
+    applyThreeAutonomous (r);
+    r.sup->noteWorldEvent (AiDemotion::EngineOrMeasuring);   // the operator pressed BYPASS: situational, re-enterable
+    ASSERT_FALSE (r.sup->actLocked());
+    EXPECT_EQ (r.sup->undoAllAi(), 3);
+    EXPECT_TRUE (r.sup->actLocked()) << "three human undos of autonomous entries end Act for the session, in any mode";
+    ASSERT_TRUE (r.sup->lastDemotion().has_value());
+    EXPECT_EQ (*r.sup->lastDemotion(), AiDemotion::HumanUndos);
+    r.sup->setRequestedMode (AiMode::Act);   // AUTO -> TU LAI
+    EXPECT_EQ (r.sup->requestedMode(), AiMode::Suggest);
+}
+
+TEST (LlmAct, UndoBreakerTripsEvenWhenTheOperatorChoseSuggestFirst)
+{
+    ActRig r;
+    eightNotches (r);
+    applyThreeAutonomous (r);
+    r.sup->setRequestedMode (AiMode::Suggest);   // GOI Y
+    ASSERT_FALSE (r.sup->actLocked());
+    EXPECT_EQ (r.sup->undoAllAi(), 3);
+    EXPECT_TRUE (r.sup->actLocked());
+    r.sup->setRequestedMode (AiMode::Act);
+    EXPECT_EQ (r.sup->requestedMode(), AiMode::Suggest);
+}
+
+TEST (LlmAct, UndoBreakerIgnoresHumanClickedEntriesInAnyMode)
+{
+    ActRig r;
+    eightNotches (r);
+    for (int i = 0; i < 3; ++i)
+    {
+        const auto out = r.click (r.show (ActRig::holdP (r.nidAt (0, i), kHz[i]), (std::uint32_t) (95 + i)));
+        ASSERT_TRUE (out.applied) << i;
+    }
+    r.sup->setRequestedMode (AiMode::Suggest);
+    EXPECT_EQ (r.sup->undoAllAi(), 3);
+    EXPECT_FALSE (r.sup->actLocked());
+    r.sup->setRequestedMode (AiMode::Act);
+    EXPECT_EQ (r.sup->requestedMode(), AiMode::Act);
+}
+
 TEST (LlmAct, TheUndoBreakerCountsOnlyTheLastTenMinutesAndOnlyAutonomousEntries)
 {
     ActRig r;
@@ -1914,6 +1976,234 @@ TEST (LlmAct, TheOperatorsNoAndTheDeepenGapFollowTheNotchPlaceNotItsNid)
         EXPECT_EQ (r.autonomous (r.show (ActRig::deepenP (fresh, kHz[1], r.rungFor (1)), 210)).refusal,
                    AiRefusal::NotchDeepenTooSoon) << "a fresh nid does not reset the 5-minute gap";
     }
+}
+
+// F2 / F5 (phase review). A linked stereo slot is one notch to the operator and one notch per lane to the
+// controller: the AI's per-place limits are keyed by (slot, bin +-1) ignoring the lane, and stamped with the
+// notch's LIVE frequency (never the model's expect_hz).
+namespace
+{
+std::uint32_t placeOnLane (ActRig& r, int lane, int index, double hz, double depth = -6.0)
+{
+    EXPECT_TRUE (r.controller.setNotch (lane, index, hz, 30.0, depth, NotchController::Origin::Detector));
+    r.pumpQuiet();
+    return r.nidAt (lane, index);
+}
+double rungOnLane (ActRig& r, int lane, int index)
+{
+    const auto next = aiNextRungDb (r.controller.depthDbForTest (lane, index), r.controller.ceilingDbForTest (lane, index));
+    return next ? *next : 0.0;
+}
+} // namespace
+
+TEST (LlmAct, TheOperatorsNoOnTheLeftNotchAlsoCoversTheRightTwinOfALinkedPair)
+{
+    ActRig r;
+    const auto left  = placeOnLane (r, 0, 0, 1000.0);
+    const auto right = placeOnLane (r, 1, 0, 1000.0);
+    ASSERT_NE (left, 0u);
+    ASSERT_NE (right, 0u);
+    r.alignClock();
+    const auto out = r.autonomous (r.show (ActRig::deepenP (left, 1000.0, rungOnLane (r, 0, 0)), 300));
+    ASSERT_TRUE (out.applied);
+    r.pumpQuiet (2);
+    r.skip (10 * kSec);
+    ASSERT_TRUE (r.sup->undoAiEntry (out.entryId).undone);
+    EXPECT_EQ (r.autonomous (r.show (ActRig::deepenP (right, 1000.0, rungOnLane (r, 1, 0)), 301)).refusal,
+               AiRefusal::NotchOffLimits) << "the same frequency on the other lane is the same notch to the operator";
+    EXPECT_EQ (r.autonomous (r.show (ActRig::holdP (right, 1000.0), 302)).refusal, AiRefusal::NotchOffLimits);
+}
+
+TEST (LlmAct, TheDeepenGapOfTheLeftNotchAlsoCoversTheRightTwin)
+{
+    ActRig r;
+    const auto left  = placeOnLane (r, 0, 0, 1000.0);
+    const auto right = placeOnLane (r, 1, 0, 1000.0);
+    r.alignClock();
+    ASSERT_TRUE (r.autonomous (r.show (ActRig::deepenP (left, 1000.0, rungOnLane (r, 0, 0)), 310)).applied);
+    r.pumpQuiet (2);
+    EXPECT_EQ (r.autonomous (r.show (ActRig::deepenP (right, 1000.0, rungOnLane (r, 1, 0)), 311)).refusal,
+               AiRefusal::NotchDeepenTooSoon);
+}
+
+TEST (LlmAct, TheHoldBudgetOfTheLeftNotchAlsoCoversTheRightTwin)
+{
+    ActRig r;
+    const auto left  = placeOnLane (r, 0, 0, 1000.0);
+    const auto right = placeOnLane (r, 1, 0, 1000.0);
+    r.alignClock();
+    for (int i = 0; i < kAiMaxHoldsPerNotchPerWindow; ++i)
+    {
+        ASSERT_TRUE (r.autonomous (r.show (ActRig::holdP (left, 1000.0), (std::uint32_t) (320 + i))).applied) << i;
+        ASSERT_TRUE (r.controller.cancelHold (left).ok());
+        r.skip (130 * kSec);
+        r.pumpQuiet();
+    }
+    EXPECT_EQ (r.autonomous (r.show (ActRig::holdP (right, 1000.0), 330)).refusal, AiRefusal::NotchHoldBudgetSpent);
+}
+
+TEST (LlmAct, PlaceStampsUseTheLiveNotchFrequencyNotTheModelsExpectHz)
+{
+    ActRig r;
+    const auto nid = placeOnLane (r, 0, 0, 1000.0);
+    r.alignClock();
+    // The model names a frequency 21 Hz low (inside the one-bin tolerance): the notch is still the one at 1000 Hz.
+    const auto out = r.autonomous (r.show (ActRig::deepenP (nid, 1000.0 - 21.0, rungOnLane (r, 0, 0)), 340));
+    ASSERT_TRUE (out.applied);
+    r.pumpQuiet (2);
+    r.skip (10 * kSec);
+    ASSERT_TRUE (r.sup->undoAiEntry (out.entryId).undone);
+    r.controller.clearNotch (0, 0);
+    r.pumpQuiet (2);
+    const double bin = 48000.0 / 2048.0;
+    const auto fresh = placeOnLane (r, 0, 0, 1000.0 + bin);   // one bin ABOVE the live frequency, two above the model's
+    ASSERT_NE (fresh, 0u);
+    EXPECT_EQ (r.autonomous (r.show (ActRig::deepenP (fresh, 1000.0 + bin, rungOnLane (r, 0, 0)), 341)).refusal,
+               AiRefusal::NotchOffLimits) << "stamped with the live hz (1000), so one bin up is still the same place";
+}
+
+// F11 (phase review): a property test that CAN fail for F2 / F5. A linked stereo slot (the same frequency on both
+// lanes, plus a neighbouring-bin pair and a far pair), expect_hz jittered +-0.9 bin, notches cleared and re-placed
+// a bin away, and an ORACLE that never reads the ledger's own records: it keeps its own (place, time) history,
+// where a place is the frequency the CONTROLLER reports for the notch at that moment, lane ignored, bin +-1.
+// "Must refuse" is judged by the oracle alone; the ledger may only agree.
+TEST (LlmAct, LinkedStereoPlaceLimitsPropertyAgainstAnIndependentOracle)
+{
+    ActRig r;
+    r.sup->setSessionBudget (1'000'000);
+    std::mt19937 rng { 20261205u };
+    const auto rnd = [&] (int n) { return (int) (rng() % (std::uint32_t) n); };
+    const double bin = 48000.0 / 2048.0;
+    const double base[4] = { 1000.0, 1000.0 + bin, 2000.0, 2000.0 + 3.0 * bin };   // 0 and 1 are one place (a bin apart)
+
+    const auto replace = [&] (int index, int lane, double hz)
+    {
+        EXPECT_TRUE (r.controller.setNotch (lane, index, hz, 30.0, -6.0, NotchController::Origin::Detector));
+    };
+    for (int i = 0; i < 4; ++i)
+        for (int lane = 0; lane < 2; ++lane)
+            replace (i, lane, base[i]);
+    r.pumpQuiet (2);
+    r.alignClock();
+
+    const auto liveHz = [&] (std::uint32_t nid) -> double
+    {
+        NotchController::SnapshotBuffer snap {};
+        r.controller.copySnapshot (snap);
+        for (std::uint32_t i = 0; i < snap.notchCount; ++i)
+            if (snap.notches[i].nid == nid)
+                return snap.notches[i].frequency;
+        return -1.0;
+    };
+    const auto binOf = [&] (double hz) { return (long) std::llround (hz / bin); };
+    const auto near = [] (long a, long b) { return std::labs (a - b) <= 1; };
+
+    struct Rec { std::int64_t ms; long bin; int lane; };
+    std::vector<Rec> deepens, holds, noes;   // noes: ms = until
+    struct Mine { std::uint32_t entry; long bin; std::int64_t at; bool undone; };
+    std::vector<Mine> mine;
+    std::vector<std::int64_t> undoTimes;
+
+    int applied = 0, undone = 0, crossLaneRefusals = 0, refusedByOracle = 0, nextGen = 1000;
+    std::string failure;
+    for (int it = 0; it < 900 && failure.empty(); ++it)
+    {
+        r.skip ((double) (20 * kSec + (std::int64_t) (rng() % (std::uint32_t) (900 * kSec))));
+        r.pumpQuiet (2);
+        const auto t = r.supNow();
+        const int what = rnd (10);
+        if (what < 7)
+        {
+            const int lane = rnd (2), index = rnd (4);
+            const auto nid = r.nidAt (lane, index);
+            if (nid == 0)
+                continue;
+            const double hz = liveHz (nid);
+            ASSERT_GT (hz, 0.0);
+            const bool deepen = rnd (2) == 0;
+            const double rung = deepen ? rungOnLane (r, lane, index) : 0.0;
+            if (deepen && rung == 0.0)
+            {
+                r.controller.clearNotch (lane, index);   // at its ceiling: start over a bin away, as the detector would
+                r.pumpQuiet (2);
+                replace (index, lane, base[index] + (rnd (3) - 1) * bin);
+                r.pumpQuiet (2);
+                continue;
+            }
+            if (! deepen)
+                (void) r.controller.cancelHold (nid);   // a live hold would refuse for its own reason
+            // --- the oracle, from its own history only ---
+            const long b = binOf (hz);
+            bool must = false, cross = false;
+            for (const auto& n : noes)
+                if (t < n.ms && near (n.bin, b)) { must = true; cross = cross || n.lane != lane; }
+            if (deepen)
+                for (const auto& d : deepens)
+                    if (t - d.ms < kAiDeepenGapPerNotchMs && near (d.bin, b)) { must = true; cross = cross || d.lane != lane; }
+            int holdsHere = 0;
+            bool holdCross = false;
+            for (const auto& h : holds)
+                if (t - h.ms < kAiHoldWindowMs && near (h.bin, b)) { ++holdsHere; holdCross = holdCross || h.lane != lane; }
+            if (! deepen && holdsHere >= kAiMaxHoldsPerNotchPerWindow) { must = true; cross = cross || holdCross; }
+
+            const double jitter = (rnd (181) - 90) / 100.0 * bin;   // the model is up to 0.9 bin off
+            const auto p = deepen ? ActRig::deepenP (nid, hz + jitter, rung) : ActRig::holdP (nid, hz + jitter);
+            const auto out = r.autonomous (r.show (p, (std::uint32_t) nextGen++));
+            if (out.applied)
+            {
+                ++applied;
+                if (must)
+                    failure = "applied but the oracle says it must be refused (lane " + std::to_string (lane) + ", hz "
+                              + std::to_string (hz) + ", jitter " + std::to_string (jitter) + ", " + (deepen ? "deepen" : "hold") + ")";
+                (deepen ? deepens : holds).push_back ({ t, b, lane });
+                mine.push_back ({ out.entryId, b, t, false });
+            }
+            else if (must)
+            {
+                ++refusedByOracle;
+                if (cross)
+                    ++crossLaneRefusals;
+            }
+        }
+        else if (what < 9)   // the operator takes one autonomous entry back (never three inside the breaker window)
+        {
+            int recent = 0;
+            for (const auto u : undoTimes)
+                if (t - u < kAiUndoBreakerWindowMs)
+                    ++recent;
+            if (mine.empty() || recent >= kAiUndoBreakerCount - 1)
+                continue;
+            auto& m = mine[(std::size_t) rnd ((int) mine.size())];
+            if (m.undone)
+                continue;
+            int lane = 0;
+            for (const auto& e : r.sup->aiLedger())
+                if (e.id == m.entry)
+                    lane = e.lane;
+            if (r.sup->undoAiEntry (m.entry).undone)
+            {
+                m.undone = true;
+                ++undone;
+                undoTimes.push_back (t);
+                noes.push_back ({ t + kAiUndoOffLimitsMs, m.bin, lane });
+            }
+        }
+        else   // the detector clears one and places it again a bin away at most
+        {
+            const int lane = rnd (2), index = rnd (4);
+            r.controller.clearNotch (lane, index);
+            r.pumpQuiet (2);
+            replace (index, lane, base[index] + (rnd (3) - 1) * bin);
+            r.pumpQuiet (2);
+        }
+        ASSERT_EQ (r.sup->requestedMode(), AiMode::Act) << "nothing in this test should trip a breaker (iteration " << it << ")";
+    }
+    EXPECT_TRUE (failure.empty()) << failure;
+    // Teeth: the run really exercised what it claims to guard.
+    EXPECT_GT (applied, 80);
+    EXPECT_GT (undone, 15);
+    EXPECT_GT (refusedByOracle, 25) << "the limits were hit often enough to mean something";
+    EXPECT_GT (crossLaneRefusals, 8) << "and some of them were the OTHER lane's twin";
 }
 
 TEST (LlmAct, TheActBaseUrlMustBeHttpsOrLoopback)

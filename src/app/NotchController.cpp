@@ -503,6 +503,7 @@ bool NotchController::setNotchImpl (int channel, int index, double frequency, do
         n.supervisorRelease = false;
         n.releaseAuthor     = Author::Llm;
         n.revision          = 0;
+        n.aiDeepened        = false;   // F3: a new notch owes the AI nothing
         outbox_.push_back (cmd);
 
         NotchEvent ev = scored != nullptr ? *scored : NotchEvent {};
@@ -593,6 +594,8 @@ bool NotchController::pushRetuneLocked (int channel, int index, double newDepthD
     ev.author = author;
     ev.nid    = n.nid;
     ev.retuneReason = reason;
+    // F3: a reclamp returns to deepestDb, and an AI apply lowered it: attribution only (same depth).
+    ev.aiAssist = reason == RetuneReason::Reclamp && n.aiDeepened;
     // Age from PLACEMENT, like a Clear's. lockedAtMs, origin and
     // lastDetectedMs are deliberately left alone: this is the same notch, and
     // lane D's labels are keyed to when it was placed (B-1).
@@ -617,7 +620,7 @@ bool NotchController::pushRetuneLocked (int channel, int index, double newDepthD
 // caller; see the header for why that lock and no other. -------------------
 
 void NotchController::rememberReleaseLocked (int lane, double frequencyHz,
-                                             double deepestDb, bool bothLanes, bool networkBoosted)
+                                             double deepestDb, bool bothLanes, bool networkBoosted, bool aiDeepened)
 {
     const int first = bothLanes ? 0 : lane;
     const int last  = bothLanes ? width_ - 1 : lane;
@@ -693,6 +696,7 @@ void NotchController::rememberReleaseLocked (int lane, double frequencyHz,
         // The attribution flag follows the winning depth (attribution only): the
         // newer notch wins a tie, the older entry keeps its flag when it was deeper.
         e.networkBoosted = (merging && e.deepestDb < deepestDb) ? e.networkBoosted : networkBoosted;
+        e.aiDeepened     = (merging && e.deepestDb < deepestDb) ? e.aiDeepened : aiDeepened;   // F3: same rule
         e.deepestDb   = merging ? std::min (e.deepestDb, deepestDb) : deepestDb;
         e.frequencyHz = frequencyHz;
         e.clearedAtMs = liveMs_;
@@ -702,10 +706,12 @@ void NotchController::rememberReleaseLocked (int lane, double frequencyHz,
 
 double NotchController::takeRememberedDepthLocked (int lane, double frequencyHz,
                                                    double binWidthHz, bool bothLanes,
-                                                   bool* networkBoosted)
+                                                   bool* networkBoosted, bool* aiDeepened)
 {
     if (networkBoosted != nullptr)
         *networkBoosted = false;
+    if (aiDeepened != nullptr)
+        *aiDeepened = false;
     if (! (binWidthHz > 0.0))
         return std::numeric_limits<double>::quiet_NaN();
 
@@ -741,6 +747,13 @@ double NotchController::takeRememberedDepthLocked (int lane, double frequencyHz,
                     *networkBoosted = e.networkBoosted;
                 else if (e.deepestDb == best)
                     *networkBoosted = *networkBoosted && e.networkBoosted;
+            }
+            if (aiDeepened != nullptr)
+            {
+                if (std::isnan (best) || e.deepestDb < best)
+                    *aiDeepened = e.aiDeepened;
+                else if (e.deepestDb == best)
+                    *aiDeepened = *aiDeepened && e.aiDeepened;
             }
             best = std::isnan (best) ? e.deepestDb : std::min (best, e.deepestDb);
             e    = MemoryEntry {};   // one use only (spec 4.6), slot reclaimed
@@ -825,7 +838,7 @@ NotchController::ModelNotch* NotchController::findNotchByNidLocked (std::uint32_
                 auto& n = model_[slotOf (c, i)];
                 if (n.active && n.nid == nid)
                 {
-                    r.lane = c; r.index = i;
+                    r.lane = c; r.index = i; r.hz = n.frequency;
                     return &n;
                 }
             }
@@ -945,6 +958,7 @@ NotchController::AiApplyResult NotchController::retuneNotch (std::uint32_t nid, 
     // depth, and the quiet clock restarts.
     n->deepestDb = std::min (n->deepestDb, next);
     n->quietMs   = 0.0;
+    n->aiDeepened = true;   // F3: attribution only
     r.toDb = next;
     r.revision = n->revision;
     r.status = AiApplyStatus::Ok;
@@ -1569,7 +1583,7 @@ void NotchController::runOnce()
                     else
                     {
                         rememberReleaseLocked (c, n.frequency, n.deepestDb, effectiveLinked(),
-                                               n.placedBy == Author::Network);
+                                               n.placedBy == Author::Network, n.aiDeepened);
                         pushClearLocked (c, i, ClearReason::AutoRelease, Author::Detector);
                     }
                 }
@@ -1836,6 +1850,7 @@ void NotchController::placeConfirmed (int lane, const PeakinessAnalyzer::Candida
     int index = -1, firstLane = lane, lastLane = lane;
     double remembered = std::numeric_limits<double>::quiet_NaN();
     bool rememberedFromNetwork = false;
+    bool rememberedFromAi = false;   // F3
     {
         const std::lock_guard<std::mutex> lock (modelMutex_);
         if (linkedNow) { index = firstFreeIndexAllLanesLocked(); firstLane = 0; lastLane = width_ - 1; }
@@ -1852,7 +1867,7 @@ void NotchController::placeConfirmed (int lane, const PeakinessAnalyzer::Candida
         if (index >= 0 && origin != Origin::Soundcheck)
             remembered = takeRememberedDepthLocked (lane, cand.frequencyHz,
                                                     pc.sampleRate / (double) Detector::kFftSize,
-                                                    linkedNow, &rememberedFromNetwork);
+                                                    linkedNow, &rememberedFromNetwork, &rememberedFromAi);
     }
     if (index < 0)
         return;   // chain full on the lanes concerned: same outcome as today
@@ -1969,6 +1984,12 @@ void NotchController::placeConfirmed (int lane, const PeakinessAnalyzer::Candida
                                    && origin == Origin::Detector && ! std::isnan (remembered)
                                    && depthDb < std::max (depthBeforeBoost, ceiling);
 
+    // F3 (attribution only): the same test as networkFromMemory, for a memory entry an AI apply earned.
+    // Independent of the nn_assist pair: both may be true. The depth is untouched.
+    const bool aiFromMemory = rememberedFromAi
+                              && origin == Origin::Detector && ! std::isnan (remembered)
+                              && depthDb < std::max (depthBeforeBoost, ceiling);
+
     // KD-7, and this line STAYS LAST: soundcheck has no ladder and no room
     // memory. Those notches never deepen, never release and never reclamp, so
     // starting them shallow -- or letting a remembered depth decide for them --
@@ -2006,6 +2027,7 @@ void NotchController::placeConfirmed (int lane, const PeakinessAnalyzer::Candida
     scored.ctx = ctx;
     scored.nnAssistDepth = networkBoosted;   // Soundcheck: networkMayBoost is false by origin
     scored.nnAssistMemory = networkFromMemory;
+    scored.aiAssist = aiFromMemory;
 
     int applied = 0;
     for (int l = firstLane; l <= lastLane; ++l)
