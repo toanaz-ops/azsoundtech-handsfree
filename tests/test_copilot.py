@@ -1048,7 +1048,7 @@ class SafetyCorpus(unittest.TestCase):
     def test_safe_false_block_count_is_within_the_ceiling(self):
         blocked = [e["text"] for e in self.doc["safe"] if copilot.violates_safety(e["text"])]
         print(f"\nsafe corpus: {len(blocked)} false blocks of {len(self.doc['safe'])} "
-              f"(ceiling {self.SAFE_FALSE_BLOCK_CEILING}): {blocked}")
+              f"(ceiling {self.SAFE_FALSE_BLOCK_CEILING}): {ascii(blocked)}")  # ascii: CI console is cp1252
         self.assertLessEqual(len(blocked), self.SAFE_FALSE_BLOCK_CEILING, blocked)
         self.assertLessEqual(len(blocked) / len(self.doc["safe"]), self.MAX_FALSE_BLOCK_RATE)
 
