@@ -29,10 +29,15 @@ worktree không nổ*.
    `git merge <lane>` vào `main` local nữa. `--ff-only` chính là cái chốt: nếu
    nó từ chối, nghĩa là main local đã có commit mà origin không có — dừng lại và
    hỏi, đừng ép.
-3. **Không commit thẳng lên `main`**, kể cả docs, kể cả một dòng. Mọi thay đổi đi
-   qua một nhánh và một Pull Request.
+3. **Thay đổi rủi ro đi qua nhánh và Pull Request**: installer (`installer/`),
+   script release, đường âm thanh/phần cứng (DSP, ASIO, buffer), trạng thái lưu
+   (settings, preset, license) và cấu hình CI (`.github/workflows/`). Thay đổi
+   thường (docs, sửa nhỏ ngoài các vùng trên) được phép trunk-based: `build.yml`
+   chạy cả trên `push` tới `main`, nên có thể `git fetch` → `git rebase
+   origin/main` → test hẹp → push thẳng (không force). `main` đỏ = sửa tiến hoặc
+   `git revert` ngay trong lượt đó. Không merge lane vào `main` local.
 4. **CI xanh trước khi merge.** `.github/workflows/build.yml` chạy trên
-   `pull_request` tới `main` (và `develop`), matrix `windows-latest` +
+   `pull_request` tới `main` (và `develop`) và trên `push` tới `main`, matrix `windows-latest` +
    `macos-latest`, build Release rồi `ctest`. Khoảng 25 phút. Đây là **lần duy
    nhất** code này được dịch bằng clang — máy phát triển chỉ có MSVC, và §6 kể
    chuyện điều đó đã che một lỗi suốt 10 ngày.
@@ -111,7 +116,7 @@ Dán output xanh vào PR hoặc vào báo cáo. **CI xanh không thay thế `cte
 cho vùng vừa sửa** (CI không có ASIO, xem §6); full ctest là việc của CI và `release-alpha.ps1`. Nếu lệnh in *"no checks reported"*, đừng đợi
 tiếp: PR đang xung đột và GitHub không dựng được merge ref, xem §6 bẫy thứ hai — trừ PR chỉ sửa tài liệu (`**/*.md`, `docs/**`, `memory/**` …): CI bị bỏ qua bởi paths-ignore và đó là bình thường.
 
-> Trunk-based (rule 5) becomes allowed after this PR merges: CI now runs on push main.
+> Trunk-based (rule 5) được phép cho thay đổi thường: CI chạy trên push `main` (`build.yml`). Thay đổi rủi ro (§1 mục 3) vẫn qua PR.
 
 ### Bước 7 — Review
 

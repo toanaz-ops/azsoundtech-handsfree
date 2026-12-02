@@ -155,8 +155,10 @@ Full technique and its traps: `.claude/skills/juce-component-snapshot/SKILL.md`.
    `config.yaml`; unused from Claude Code's side, but `.opencode/skills/openspec-*`
    wires OpenCode's `/opsx-*` commands to it — do not delete it. Verified
    2026-09-04, see `memory/docs-drift-audit-2026-08-27.md`.)
-5. `docs/GIT-WORKFLOW.md` — quy ước git: `origin/main` là sự thật, mọi lane
-   lên main qua Pull Request + CI xanh. Owner decision 2026-09-15.
+5. `docs/GIT-WORKFLOW.md` — quy ước git: `origin/main` là sự thật. CI chạy
+   trên push `main` và trên PR (`build.yml`), nên trunk-based được phép cho
+   thay đổi thường; thay đổi rủi ro vẫn đi qua PR (xem Definition of done 4).
+   Owner decision 2026-09-15, cập nhật khi CI-on-push-main vào.
 
 ## Definition of done
 
@@ -167,12 +169,21 @@ Full technique and its traps: `.claude/skills/juce-component-snapshot/SKILL.md`.
    and call the change out in whatever note reaches the testers.
 3. `memory/` note if the work taught something non-obvious, indexed in
    `memory/MEMORY.md`.
-4. Commit with explicit paths, push the branch at the FIRST commit, and open a
-   Pull Request against `origin/main`. Merge through the PR — with CI green and
-   its output pasted — and only if the user said "merge". Never merge locally
-   into `main`: local `main` moves only by `git pull --ff-only`. The full
-   convention, including the worktree-teardown traps, is `docs/GIT-WORKFLOW.md`.
-   Trunk-based (global rule 5) becomes allowed after the CI-on-push-main PR merges: CI now runs on push main.
+4. Commit with explicit paths. Landing depends on risk (full convention,
+   including the worktree-teardown traps: `docs/GIT-WORKFLOW.md`):
+   - **Ordinary changes — trunk-based allowed** (global rule 5): `build.yml`
+     runs on push to `main`, so a small commit may be rebased onto
+     `origin/main` and pushed directly (`git fetch` -> `git rebase origin/main`
+     -> narrow tests -> push; never force). Red `main` = fix forward or
+     `git revert` in the same turn.
+   - **Risky changes still go by Pull Request + green CI**: the installer
+     (`installer/`), release scripts, audio/hardware paths (DSP, ASIO, buffers),
+     persisted state (settings, presets, license), and CI config
+     (`.github/workflows/`). Push the branch at the FIRST commit, open a PR
+     against `origin/main`, merge only with CI green and its output pasted, and
+     only if the user said "merge".
+   - Never merge a lane locally into `main`: local `main` moves only by
+     `git pull --ff-only`.
 5. A change to DSP constants, topology, or user-visible behavior also updates
    `docs/GIOI-THIEU.md` and `docs/KY-THUAT-CHONG-HU.md` in the same change.
 
