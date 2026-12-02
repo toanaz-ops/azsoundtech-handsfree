@@ -188,7 +188,7 @@ là `llm` (D16 mục 2). Các công cụ Python đọc `reason` / `author` như 
 | **L3b** | `retuneNotch` / `holdNotch` / `requestRelease`, bộ kiểm, người bấm `ÁP DỤNG`, sổ hoàn tác | chỉ khi người bấm: đào sâu ≤ 6 dB ở một tần số; nhả trả lại tối đa độ sâu notch: bậc đầu 10 s sau cú bấm, rồi một bậc mỗi 10 s (−12 xoá sau 20 s, −24 sau 40 s) |
 | **L3c** | LLM TỰ LÁI (tự áp dụng) | như L3b, không cần bấm; ≤ 12 lượt/giờ, một lần nhả mỗi slot |
 
-> L3c đã viết (02/12/2026, CHƯA merge / chưa đóng gói): bảng giới hạn và cầu dao ở D19 (`docs/superpowers/decisions/2026-11-09-ai-drive.md`); trường log ở §7.
+> L3c đã merge `main` `c70b9b1` (PR #66, 02/12/2026) và đóng gói 1.9.0 alpha; vòng sửa sau phase review ở D21: bảng giới hạn và cầu dao ở D19 (`docs/superpowers/decisions/2026-11-09-ai-drive.md`); trường log ở §7.
 | **C2** | mạng nơ-ron TỰ LÁI (K1) — **khoá tới khi có model thật qua cổng assist** | sâu thêm ≤ 6 dB trong ≥ 300 ms ở tần số detector đã chọn |
 
 Test bắt buộc theo pha:

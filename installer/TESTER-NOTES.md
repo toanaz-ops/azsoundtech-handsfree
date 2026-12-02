@@ -1,6 +1,6 @@
-# Ghi chú cho team test — AZ Soundtech Hands-free v1.8.0
+# Ghi chú cho team test — AZ Soundtech Hands-free v1.9.0
 
-## Đang chờ bản sau — lane L3c (AI `TỰ LÁI`: AI tự áp dụng, không cần bấm): CHƯA đóng gói
+## Bản 1.9.0 — lane L3c (AI `TỰ LÁI`: AI tự áp dụng, không cần bấm): đã đóng gói
 
 > ### BẮT BUỘC đọc trước khi thử `TỰ LÁI`
 > - **Thử ở âm lượng THẤP trước**, có người ngồi tay trên fader, ở **AUTO**. Đây là lần đầu AI tự đổi notch khi không ai bấm.
@@ -66,10 +66,13 @@ huấn luyện từ nhãn **thật** và đạt cổng độ chính xác ≥ 95 
 Không có gì mới để bạn nhìn thấy hay bấm trong lane này. Nếu một ngày một bản có model thật, ghi chú của bản đó sẽ nói
 rõ; notch do mạng đào sâu sẽ hiện chữ `N` ở cột `BY` (`N>D` nếu detector đào thêm sau đó), và nấc `TỰ LÁI` vẫn do bản L3c mở.
 
-Ngày build: 2026-12-02 (`main` `17041db`) · gate ctest đạt (1207 test đăng ký) · installer
-`AZSoundtech-Handsfree-Setup-1.8.0.exe`.
+Ngày build: 2026-12-02 (`main` `05e94ee`) · gate ctest đạt (1255 test đăng ký) · installer
+`AZSoundtech-Handsfree-Setup-1.9.0.exe`.
 
-SHA-256 của Setup 1.8.0: **D44EBAC15FA40BF2109ABC616A4C8E113AE986CB9001F7A0A67A63B06A4EEBC2** · dung lượng: **42 312 202 B (40,4 MB)**.
+SHA-256 của Setup 1.9.0: **C1AABB09E22FD3E47F4C4D27BA33265A4427D43195BFDB2B534C825B20671438** · dung lượng: **42 330 356 B (40,4 MB)**.
+
+Bản 1.8.0 (build 2026-12-02, `main` `17041db`, gate đạt / 1207 test đăng ký, 42 312 202 B / 40,4 MB) SHA-256
+`D44EBAC15FA40BF2109ABC616A4C8E113AE986CB9001F7A0A67A63B06A4EEBC2`
 
 Bản 1.7.0 (build 2026-12-02, `main` `7d7a04e`, gate đạt / 1129 test đăng ký, 42 293 844 B / 40,3 MB) SHA-256
 `26808746F2169EB397BB7F72F50B3C85DAC9ABADE59944B59829C335AAD38668`
