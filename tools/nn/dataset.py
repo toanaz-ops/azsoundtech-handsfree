@@ -9,7 +9,7 @@ Writes OUT_DIR/dataset.jsonl (one row per detector-origin notch_set that has a
 verdict; log schema 4: only when its `author` is absent or "detector" -- placements
 authored by network / llm / human are counted in `skipped_other_author`, never rows --
 EXCEPT a placement the detector chose whose starting depth the network deepened
-(`author` "network" with `nn_assist` "depth", lane C2, decision D8): that one is a
+(`author` "network" with `nn_assist` "depth" or "memory", lane C2, decision D8): that one is a
 detector decision and a real label, so it is kept, tagged `"nn_assist": true` on its row,
 and counted apart in `nn_assist_rows`), OUT_DIR/candidates.jsonl (candidate_features lines: UNLABELLED, never
 used for training) and OUT_DIR/manifest.json (counts, drop reasons, sha256).
@@ -302,10 +302,12 @@ def _detector_authored(e):
 
 def _nn_assisted(e):
     """True for a notch_set line the detector placed and the network only deepened
-    (lane C2, K1): author "network" AND nn_assist "depth". Which notch, where and when
-    is still the detector's decision, so the label is usable (decision D8); the row is
-    tagged so a later training run can drop or weight it."""
-    return e.get("author") == "network" and e.get("nn_assist") == "depth"
+    (lane C2, K1): author "network" AND nn_assist "depth" (the network deepened the
+    start) or "memory" (the start came from a room-memory entry a network-deepened
+    notch had earned). Which notch, where and when is still the detector's decision,
+    so the label is usable (decision D8); the row is tagged so a later training run
+    can drop or weight it."""
+    return e.get("author") == "network" and e.get("nn_assist") in ("depth", "memory")
 
 
 def _placement_key(e):

@@ -1302,6 +1302,8 @@ juce::var MainComponent::notchEventToVar (const NotchController::NotchEvent& e)
     // field is ABSENT otherwise (tools/nn/dataset.py keeps such rows, tagged, D8).
     if (e.nnAssistDepth)
         o->setProperty ("nn_assist", "depth");
+    else if (e.nnAssistMemory)
+        o->setProperty ("nn_assist", "memory");   // depth came from a room-memory entry the network earned
 
     if (e.ctx != nullptr)
     {

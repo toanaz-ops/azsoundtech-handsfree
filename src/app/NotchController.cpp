@@ -608,7 +608,7 @@ bool NotchController::pushRetuneLocked (int channel, int index, double newDepthD
 // caller; see the header for why that lock and no other. -------------------
 
 void NotchController::rememberReleaseLocked (int lane, double frequencyHz,
-                                             double deepestDb, bool bothLanes)
+                                             double deepestDb, bool bothLanes, bool networkBoosted)
 {
     const int first = bothLanes ? 0 : lane;
     const int last  = bothLanes ? width_ - 1 : lane;
@@ -681,6 +681,9 @@ void NotchController::rememberReleaseLocked (int lane, double frequencyHz,
         auto& e = bank[(std::size_t) target];
         // The DEEPEST of the two wins: whichever lane needed more is what the
         // room needed (M-11). min() picks the deeper, deeper being more negative.
+        // The attribution flag follows the winning depth (attribution only): the
+        // newer notch wins a tie, the older entry keeps its flag when it was deeper.
+        e.networkBoosted = (merging && e.deepestDb < deepestDb) ? e.networkBoosted : networkBoosted;
         e.deepestDb   = merging ? std::min (e.deepestDb, deepestDb) : deepestDb;
         e.frequencyHz = frequencyHz;
         e.clearedAtMs = liveMs_;
@@ -689,8 +692,11 @@ void NotchController::rememberReleaseLocked (int lane, double frequencyHz,
 }
 
 double NotchController::takeRememberedDepthLocked (int lane, double frequencyHz,
-                                                   double binWidthHz, bool bothLanes)
+                                                   double binWidthHz, bool bothLanes,
+                                                   bool* networkBoosted)
 {
+    if (networkBoosted != nullptr)
+        *networkBoosted = false;
     if (! (binWidthHz > 0.0))
         return std::numeric_limits<double>::quiet_NaN();
 
@@ -719,6 +725,13 @@ double NotchController::takeRememberedDepthLocked (int lane, double frequencyHz,
                 // an invitation for a later reader to match on it.
                 e = MemoryEntry {};
                 continue;
+            }
+            if (networkBoosted != nullptr)
+            {
+                if (std::isnan (best) || e.deepestDb < best)
+                    *networkBoosted = e.networkBoosted;
+                else if (e.deepestDb == best)
+                    *networkBoosted = *networkBoosted && e.networkBoosted;
             }
             best = std::isnan (best) ? e.deepestDb : std::min (best, e.deepestDb);
             e    = MemoryEntry {};   // one use only (spec 4.6), slot reclaimed
@@ -1121,7 +1134,10 @@ void NotchController::runOnce()
                     // all statements that this notch should not have been
                     // there, and remembering a depth from one of those would
                     // re-place it deep on the operator's next howl.
-                    rememberReleaseLocked (c, n.frequency, n.deepestDb, effectiveLinked());
+                    // placedBy == Network is attribution carried into the entry (a
+                    // notch the network deepened remembers that it did), not policy.
+                    rememberReleaseLocked (c, n.frequency, n.deepestDb, effectiveLinked(),
+                                           n.placedBy == Author::Network);
                     pushClearLocked (c, i, ClearReason::AutoRelease, Author::Detector);
                 }
             }
@@ -1386,6 +1402,7 @@ void NotchController::placeConfirmed (int lane, const PeakinessAnalyzer::Candida
 
     int index = -1, firstLane = lane, lastLane = lane;
     double remembered = std::numeric_limits<double>::quiet_NaN();
+    bool rememberedFromNetwork = false;
     {
         const std::lock_guard<std::mutex> lock (modelMutex_);
         if (linkedNow) { index = firstFreeIndexAllLanesLocked(); firstLane = 0; lastLane = width_ - 1; }
@@ -1402,7 +1419,7 @@ void NotchController::placeConfirmed (int lane, const PeakinessAnalyzer::Candida
         if (index >= 0 && origin != Origin::Soundcheck)
             remembered = takeRememberedDepthLocked (lane, cand.frequencyHz,
                                                     pc.sampleRate / (double) Detector::kFftSize,
-                                                    linkedNow);
+                                                    linkedNow, &rememberedFromNetwork);
     }
     if (index < 0)
         return;   // chain full on the lanes concerned: same outcome as today
@@ -1510,6 +1527,14 @@ void NotchController::placeConfirmed (int lane, const PeakinessAnalyzer::Candida
     // leaves it the detector's own placement, attributed to the detector.
     const bool networkBoosted = networkMayBoost
                                 && depthDb < std::max (afterMemory (depthBeforeBoost), ceiling);
+    // Review fix (attribution only): the memory entry that deepened this placement
+    // was itself earned by a network-deepened notch. Nothing about the depth
+    // changes; the Set is stamped so logstats / copilot / dataset do not read the
+    // network's depth as detector evidence. Not when the network deepened it just
+    // now (that is "depth"), and never for Soundcheck (no memory there).
+    const bool networkFromMemory = ! networkBoosted && rememberedFromNetwork
+                                   && origin == Origin::Detector && ! std::isnan (remembered)
+                                   && depthDb < std::max (depthBeforeBoost, ceiling);
 
     // KD-7, and this line STAYS LAST: soundcheck has no ladder and no room
     // memory. Those notches never deepen, never release and never reclamp, so
@@ -1547,11 +1572,12 @@ void NotchController::placeConfirmed (int lane, const PeakinessAnalyzer::Candida
 
     scored.ctx = ctx;
     scored.nnAssistDepth = networkBoosted;   // Soundcheck: networkMayBoost is false by origin
+    scored.nnAssistMemory = networkFromMemory;
 
     int applied = 0;
     for (int l = firstLane; l <= lastLane; ++l)
         if (setNotchImpl (l, index, cand.frequencyHz, q, depthDb, origin,
-                          networkBoosted ? Author::Network : Author::Detector, &scored))
+                          (networkBoosted || networkFromMemory) ? Author::Network : Author::Detector, &scored))
             ++applied;
 
     // Review finding (round 1, corrected in round 2): under LINKED, lane 0 and

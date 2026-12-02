@@ -4746,7 +4746,7 @@ bool sameAuthors (const std::vector<NotchController::NotchEvent>& a, const std::
     if (a.size() != b.size())
         return false;
     for (std::size_t i = 0; i < a.size(); ++i)
-        if (a[i].author != b[i].author || a[i].nid != b[i].nid || a[i].nnAssistDepth != b[i].nnAssistDepth)
+        if (a[i].author != b[i].author || a[i].nid != b[i].nid || a[i].nnAssistDepth != b[i].nnAssistDepth || a[i].nnAssistMemory != b[i].nnAssistMemory)
             return false;
     return true;
 }
@@ -4891,12 +4891,13 @@ TEST (NetworkAct, BoostedPlacementIsAttributedToTheNetworkAndOnlyThat)
         EXPECT_EQ (e.author, Author::Detector);
         EXPECT_FALSE (e.nnAssistDepth);
     }
-    int boosted = 0;
+    int boosted = 0, unboosted = 0;
     for (const auto& e : act.events)
     {
         if (e.kind != NotchController::NotchEvent::Kind::Set)
             continue;
         EXPECT_EQ (e.origin, NotchController::Origin::Detector);
+        EXPECT_FALSE (e.nnAssistMemory) << "no memory entry here, so nothing can be attributed to one";
         if (e.nnAssistDepth)
         {
             ++boosted;
@@ -4906,9 +4907,14 @@ TEST (NetworkAct, BoostedPlacementIsAttributedToTheNetworkAndOnlyThat)
             EXPECT_EQ (e.depthDb, (float) NotchController::kDepthLadderDb[1]) << "the boost is exactly the second rung";
         }
         else
+        {
+            ++unboosted;
             EXPECT_EQ (e.author, Author::Detector);
+        }
     }
     EXPECT_GT (boosted, 0) << "teeth";
+    EXPECT_GT (unboosted, 0) << "teeth: the armed run also holds a Set the network did not change (the hard "
+                                "onset already starts at -12), and it is attributed to the detector";
 }
 
 // The setter arms only for a threshold the app would accept, and `acts` false
@@ -5083,6 +5089,263 @@ TEST (NetworkAct, BoostAddsAtMostOneReleaseRung)
     const double extra = boosted.clearedAfterMs - base.clearedAfterMs;
     EXPECT_GE (extra, NotchController::kReleaseStepMs - 4.0 * kBlockMs) << "teeth: it does live longer";
     EXPECT_LE (extra, NotchController::kReleaseStepMs + 4.0 * kBlockMs) << "at most ONE extra rung";
+}
+
+// ---------------------------------------------------------------------------
+// Review fix: attribution through the room memory. ATTRIBUTION ONLY -- every depth
+// below is what it was before the fix; what changes is who the Set is credited to.
+namespace
+{
+struct MemoryPlacement
+{
+    int slot = -1;
+    double depth = 0.0;
+    int memoryEntriesAfter = -1;
+    std::vector<NotchController::NotchEvent> events;   // the placement phase only
+};
+
+// A slow-ramp placement at the frequency `hz` with ONE room-memory entry in place.
+MemoryPlacement placeWithMemoryEntry (double hz, double entryDepthDb, bool entryBoosted, double ceilingDb,
+                                      bool armed = false, bool soundcheck = false)
+{
+    MemoryPlacement r;
+    Recorder events;
+    Harness h;
+    h.controller.setEventSink (events.sink());
+    h.controller.setCandidateClassifier (makeShadowClassifier (ShadowVariant::ForcedHigh));
+    h.controller.setNetworkActs (armed, 0.9f);
+    h.controller.setNotchDefaults (30.0, ceilingDb);
+    if (soundcheck)
+        h.controller.startSoundcheck();
+    h.controller.rememberReleaseForTest (0, hz, entryDepthDb, entryBoosted);
+    h.controller.setDetectionActive (true);
+    r.slot = primeAndPlaceSlowly (h);
+    if (r.slot >= 0)
+        r.depth = h.controller.depthDbForTest (0, r.slot);
+    r.memoryEntriesAfter = h.controller.memoryEntryCountForTest (0);
+    r.events = events.events;
+    return r;
+}
+
+double slowRampHz()
+{
+    const auto r = placeSlowly (ShadowVariant::ForcedHigh, false, -24.0);
+    const auto* set = firstSet (r.events);
+    return set != nullptr ? set->hz : 0.0;
+}
+
+bool sameSetExceptAttribution (const NotchController::NotchEvent& a, const NotchController::NotchEvent& b)
+{
+    return a.kind == b.kind && a.lane == b.lane && a.index == b.index && a.hz == b.hz && a.q == b.q
+           && a.depthDb == b.depthDb && a.origin == b.origin && a.nid == b.nid;
+}
+
+// A notch placed (network armed or not), walked back by the release ladder until it
+// clears, then the SAME howl again with the network DISARMED. `controlEntryDb` (when
+// set) is the control: the first notch is the detector's and the memory entry is
+// injected by hand, unflagged, at that depth.
+struct ReleaseChain
+{
+    std::vector<NotchController::NotchEvent> first, second;
+    double hz = 0.0, secondDepth = 0.0;
+    int secondSlot = -1;
+};
+
+ReleaseChain releaseThenReplaceDisarmed (bool armedFirst, std::optional<double> controlEntryDb = std::nullopt)
+{
+    ReleaseChain r;
+    Recorder events;
+    Harness h;
+    h.controller.setEventSink (events.sink());
+    h.controller.setCandidateClassifier (makeShadowClassifier (ShadowVariant::ForcedHigh));
+    h.controller.setNetworkActs (armedFirst, 0.9f);
+    h.controller.setDetectionActive (true);
+    const int slot = primeAndPlaceSlowly (h);
+    EXPECT_GE (slot, 0);
+    if (slot < 0)
+        return r;
+    r.first = events.events;
+    r.hz = firstSet (r.first) != nullptr ? firstSet (r.first)->hz : 0.0;
+    NoiseSource quiet;
+    const int cap = (int) ((NotchController::kReleaseFirstMs + 4 * NotchController::kReleaseStepMs) / kBlockMs);
+    for (int i = 0; i < cap && h.controller.activeForTest (0, slot); ++i)
+        pump (h, quiet.hop());
+    EXPECT_FALSE (h.controller.activeForTest (0, slot)) << "the notch auto-released, so the room remembered it";
+    EXPECT_EQ (h.controller.memoryEntryCountForTest (0), 1);
+    if (controlEntryDb)
+        h.controller.rememberReleaseForTest (0, r.hz, *controlEntryDb, false);
+    h.controller.setNetworkActs (false, 0.9f);              // DISARMED for the second placement
+    const std::size_t mark = events.events.size();
+    RampSineSource ramp;
+    for (int i = 0; i < 150; ++i)
+    {
+        pump (h, ramp.hop());
+        bool placed = false;
+        for (std::size_t k = mark; k < events.events.size(); ++k)
+            placed = placed || events.events[k].kind == NotchController::NotchEvent::Kind::Set;
+        if (placed)
+            break;
+    }
+    for (std::size_t k = mark; k < events.events.size(); ++k)
+        r.second.push_back (events.events[k]);
+    if (const auto* set = firstSet (r.second))
+    {
+        r.secondSlot = set->index;
+        r.secondDepth = (double) set->depthDb;
+    }
+    return r;
+}
+} // namespace
+
+// The leak the review found: a network-deepened notch auto-releases, its depth goes
+// into the room memory, and the next placement at that bin started at that depth
+// logged as the detector's. Now the Set is credited to the network ("memory") while
+// the DEPTH is exactly what it was.
+TEST (NetworkAct, MemoryOfABoostedNotchIsAttributedToTheNetworkAndChangesNoDepth)
+{
+    const auto boostedChain = releaseThenReplaceDisarmed (true);
+    // control: the detector's own notch, memory entry injected at the same depth, unflagged
+    const auto controlChain = releaseThenReplaceDisarmed (false, NotchController::kDepthLadderDb[1]);
+
+    const auto* first = firstSet (boostedChain.first);
+    ASSERT_NE (first, nullptr);
+    EXPECT_TRUE (first->nnAssistDepth) << "teeth: the first notch really was the network's";
+    EXPECT_FLOAT_EQ (first->depthDb, (float) NotchController::kDepthLadderDb[1]);
+
+    const auto* a = firstSet (boostedChain.second);
+    const auto* b = firstSet (controlChain.second);
+    ASSERT_NE (a, nullptr) << "the howl was placed a second time";
+    ASSERT_NE (b, nullptr);
+    // the depth the memory handed back: the same in both, and the deep one (-12, not the -6 baseline)
+    EXPECT_FLOAT_EQ (a->depthDb, (float) NotchController::kDepthLadderDb[1]);
+    EXPECT_TRUE (sameSetExceptAttribution (*a, *b)) << "nothing but the attribution differs";
+    EXPECT_EQ (boostedChain.secondDepth, controlChain.secondDepth);
+    // attribution: network / memory vs detector / none
+    EXPECT_EQ (a->author, Author::Network);
+    EXPECT_TRUE (a->nnAssistMemory);
+    EXPECT_FALSE (a->nnAssistDepth) << "the network was disarmed: it deepened nothing just now";
+    EXPECT_EQ (a->origin, NotchController::Origin::Detector);
+    EXPECT_EQ (b->author, Author::Detector);
+    EXPECT_FALSE (b->nnAssistMemory);
+    EXPECT_FALSE (b->nnAssistDepth);
+}
+
+// The other direction: a chain the network never touched never carries the tag.
+TEST (NetworkAct, ANonBoostedChainNeverCarriesTheMemoryAttribution)
+{
+    const auto chain = releaseThenReplaceDisarmed (false);
+    ASSERT_NE (firstSet (chain.first), nullptr);
+    const auto* second = firstSet (chain.second);
+    ASSERT_NE (second, nullptr);
+    EXPECT_FLOAT_EQ (second->depthDb, (float) NotchController::kDepthLadderDb[0]) << "memory held the -6 the first notch had";
+    for (const auto* evs : { &chain.first, &chain.second })
+        for (const auto& e : *evs)
+        {
+            EXPECT_EQ (e.author, Author::Detector);
+            EXPECT_FALSE (e.nnAssistMemory);
+            EXPECT_FALSE (e.nnAssistDepth);
+        }
+}
+
+// The flag only credits the network when the entry actually deepened the placement.
+TEST (NetworkAct, MemoryAttributionRequiresTheEntryToHaveDeepenedThePlacement)
+{
+    const double hz = slowRampHz();
+    ASSERT_GT (hz, 0.0);
+    struct Case { double entryDb, ceilingDb; bool boostedEntry, expectMemory; double expectDepth; const char* why; };
+    const Case cases[] = {
+        { -12.0, -24.0, true,  true,  -12.0, "a boosted entry that deepened -6 to -12" },
+        { -12.0, -24.0, false, false, -12.0, "the same depth from a detector notch is the detector's" },
+        { -12.0, -6.0,  true,  false, -6.0,  "the ceiling bound it: the entry deepened nothing" },
+        { -3.0,  -24.0, true,  false, -6.0,  "a shallower entry never deepens (Q14)" },
+        { -6.0,  -24.0, true,  false, -6.0,  "an entry equal to the baseline deepens nothing" },
+    };
+    for (const auto& c : cases)
+    {
+        const auto r = placeWithMemoryEntry (hz, c.entryDb, c.boostedEntry, c.ceilingDb);
+        ASSERT_GE (r.slot, 0) << c.why;
+        EXPECT_DOUBLE_EQ (r.depth, c.expectDepth) << c.why;
+        const auto* set = firstSet (r.events);
+        ASSERT_NE (set, nullptr) << c.why;
+        EXPECT_EQ (set->nnAssistMemory, c.expectMemory) << c.why;
+        EXPECT_FALSE (set->nnAssistDepth) << c.why;
+        EXPECT_EQ (set->author, c.expectMemory ? Author::Network : Author::Detector) << c.why;
+        EXPECT_EQ (r.memoryEntriesAfter, 0) << "the entry is consumed either way (one use only)";
+    }
+}
+
+// Armed: when the memory already holds the second rung the network did not deepen anything
+// itself ("memory"); when the memory is shallower the network's own boost is "depth".
+TEST (NetworkAct, ArmedNetworkAndAFlaggedEntryAreAttributedToWhatDecidedTheDepth)
+{
+    const double hz = slowRampHz();
+    ASSERT_GT (hz, 0.0);
+    {
+        const auto r = placeWithMemoryEntry (hz, -12.0, true, -24.0, /*armed*/ true);
+        const auto* set = firstSet (r.events);
+        ASSERT_NE (set, nullptr);
+        EXPECT_DOUBLE_EQ (r.depth, -12.0);
+        EXPECT_TRUE (set->nnAssistMemory);
+        EXPECT_FALSE (set->nnAssistDepth);
+        EXPECT_EQ (set->author, Author::Network);
+    }
+    {
+        const auto r = placeWithMemoryEntry (hz, -6.0, true, -24.0, /*armed*/ true);
+        const auto* set = firstSet (r.events);
+        ASSERT_NE (set, nullptr);
+        EXPECT_DOUBLE_EQ (r.depth, -12.0);
+        EXPECT_TRUE (set->nnAssistDepth);
+        EXPECT_FALSE (set->nnAssistMemory);
+        EXPECT_EQ (set->author, Author::Network);
+    }
+}
+
+// Soundcheck never consumes the memory and is never attributed to it.
+TEST (NetworkAct, SoundcheckPlacementIgnoresAFlaggedMemoryEntry)
+{
+    const double hz = slowRampHz();
+    ASSERT_GT (hz, 0.0);
+    const auto r = placeWithMemoryEntry (hz, -12.0, true, -18.0, /*armed*/ true, /*soundcheck*/ true);
+    ASSERT_GE (r.slot, 0);
+    EXPECT_DOUBLE_EQ (r.depth, -18.0);
+    const auto* set = firstSet (r.events);
+    ASSERT_NE (set, nullptr);
+    EXPECT_EQ (set->origin, NotchController::Origin::Soundcheck);
+    EXPECT_EQ (set->author, Author::Detector);
+    EXPECT_FALSE (set->nnAssistMemory);
+    EXPECT_FALSE (set->nnAssistDepth);
+    EXPECT_EQ (r.memoryEntriesAfter, 1) << "the entry was not spent on a Soundcheck placement";
+}
+
+// The flag follows the depth that wins the merge: a deeper non-boosted notch clears it,
+// a shallower one leaves the network's depth attributed to the network.
+TEST (NetworkAct, MemoryFlagFollowsTheWinningDepthOfAMerge)
+{
+    const double hz = slowRampHz();
+    ASSERT_GT (hz, 0.0);
+    struct Case { double firstDb; bool firstBoosted; double secondDb; bool secondBoosted; bool expectMemory; const char* why; };
+    const Case cases[] = {
+        { -12.0, true,  -6.0,  false, true,  "a shallower detector notch does not take the network's depth over" },
+        { -6.0,  false, -12.0, true,  true,  "a deeper boosted notch wins" },
+        { -12.0, true,  -18.0, false, false, "a deeper detector notch rewrites the entry as the detector's" },
+        { -12.0, true,  -12.0, false, false, "on a tie the newer notch's attribution wins" },
+    };
+    for (const auto& c : cases)
+    {
+        Recorder events;
+        Harness h;
+        h.controller.setEventSink (events.sink());
+        h.controller.setCandidateClassifier (makeShadowClassifier (ShadowVariant::ForcedHigh));
+        h.controller.setNotchDefaults (30.0, -24.0);
+        h.controller.rememberReleaseForTest (0, hz, c.firstDb, c.firstBoosted);
+        h.controller.rememberReleaseForTest (0, hz, c.secondDb, c.secondBoosted);
+        ASSERT_EQ (h.controller.memoryEntryCountForTest (0), 1) << c.why;
+        h.controller.setDetectionActive (true);
+        const int slot = primeAndPlaceSlowly (h);
+        ASSERT_GE (slot, 0) << c.why;
+        ASSERT_NE (firstSet (events.events), nullptr) << c.why;
+        EXPECT_EQ (firstSet (events.events)->nnAssistMemory, c.expectMemory) << c.why;
+    }
 }
 
 // The assist fixture file really is what the wiring tests are built on.

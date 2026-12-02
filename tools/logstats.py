@@ -30,6 +30,7 @@ def load(path: Path) -> list[dict]:
 
 AUTHORS = ("detector", "human", "network", "llm")          # log schema 4 `author` values
 AI_EVENTS = ("ai_mode", "ai_call", "ai_proposal", "ai_decision")   # log schema 4 event kinds
+NN_ASSIST_VALUES = ("depth", "memory")   # log schema 4 `nn_assist`: network deepened the start / start came from a network-earned memory entry
 
 
 def effective_author(e: dict, origin) -> str:
@@ -78,12 +79,13 @@ def summarise(events: list[dict]) -> dict:
                  # rule reads. Equals deepest_db on every schema 1-3 log.
                  "detector_deepest_db": e.get("depth_db"),
                  # lane C2 (decision D8): the detector chose this notch, the network
-                 # only deepened its STARTING depth (nn_assist "depth"). The notch
+                 # only deepened its STARTING depth (nn_assist "depth", or "memory" when
+                 # the start came from a room-memory entry the network earned). The notch
                  # counts as a detector placement, but that starting depth is not
                  # the detector's own loop-gain evidence, so detector_deepest_db
                  # begins empty and fills only from a detector-authored retune.
                  "nn_assist": e.get("nn_assist")}
-            if n["nn_assist"] == "depth":
+            if n["nn_assist"] in NN_ASSIST_VALUES:
                 n["detector_deepest_db"] = None
             if "nid" in e:
                 n["nid"] = e["nid"]
@@ -167,7 +169,7 @@ def summarise(events: list[dict]) -> dict:
     for n in notches:
         author_placements[n["author"]] = author_placements.get(n["author"], 0) + 1
     ai_events = {k: sum(1 for e in events if e.get("ev") == k) for k in AI_EVENTS}
-    nn_assist_placements = sum(1 for n in notches if n["nn_assist"] == "depth")
+    nn_assist_placements = sum(1 for n in notches if n["nn_assist"] in NN_ASSIST_VALUES)
 
     judged = [n for n in notches if n["verdict"] in ("good", "false")]
     false_count = sum(1 for n in judged if n["verdict"] == "false")

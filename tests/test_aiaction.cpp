@@ -686,6 +686,17 @@ TEST (NotchEventToVar, NnAssistOnlyWhenTheNetworkDeepenedTheStart)
     const auto parsed = juce::JSON::parse (juce::JSON::toString (v, true));
     EXPECT_EQ (parsed["nn_assist"].toString(), "depth") << "survives the text round trip of the log";
 
+    // Review fix: the start came from a room-memory entry the network earned.
+    e.nnAssistMemory = true;
+    e.nnAssistDepth = false;
+    const auto mem = MainComponent::notchEventToVarForTest (e);
+    EXPECT_EQ (mem["nn_assist"].toString(), "memory");
+    EXPECT_EQ (mem["author"].toString(), "network");
+    EXPECT_EQ (juce::JSON::parse (juce::JSON::toString (mem, true))["nn_assist"].toString(), "memory");
+    e.nnAssistDepth = true;   // both set: "depth" wins, the value is single
+    EXPECT_EQ (MainComponent::notchEventToVarForTest (e)["nn_assist"].toString(), "depth");
+    e.nnAssistMemory = false;
+
     // A Set without the flag, and the other kinds, never carry it.
     e.nnAssistDepth = false;
     EXPECT_FALSE (MainComponent::notchEventToVarForTest (e).hasProperty ("nn_assist"));

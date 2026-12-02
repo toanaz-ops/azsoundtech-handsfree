@@ -1856,6 +1856,16 @@ class NnAssistRowsInTheDataset(TempDirCase):
         self.assertEqual(stats["nn_assist_rows"], 1)
         self.assertEqual(stats["skipped_other_author"], 1)       # the llm one
 
+    def test_memory_attribution_is_treated_exactly_like_depth(self):
+        # the start came from a room-memory entry a network-deepened notch earned
+        rows, _, stats = ds.build_session(self.events_with_assist("network", "memory"), "sx")
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(sorted(bool(r.get("nn_assist")) for r in rows), [False, True])
+        self.assertEqual(stats["nn_assist_rows"], 1)
+        self.assertEqual(stats["skipped_other_author"], 1)
+        for tag in ("Memory", "memory ", "room"):
+            self.assertEqual(ds.build_session(self.events_with_assist("network", tag), "sx")[2]["nn_assist_rows"], 0)
+
     def test_a_network_line_without_the_tag_or_with_another_tag_is_still_skipped(self):
         for tag in (None, "persist", "other"):
             rows, _, stats = ds.build_session(self.events_with_assist("network", tag), "sx")
@@ -1899,11 +1909,11 @@ class NnAssistInLogstatsAndCopilot(unittest.TestCase):
     """Decision D8 for the readers: the boosted notch is the detector's placement, but its
     starting depth is not the detector's loop-gain evidence."""
 
-    def events(self, retune_author=None):
+    def events(self, retune_author=None, tag="depth"):
         ev = [{"ev": "session_start", "t": 0, "log_schema": 4, "ai_mode": "act", "nn_authority": "assist"},
               {"ev": "tuning", "t": 1, "slot": 0, "depth_db": -12},
               {"ev": "notch_set", "t": 100, "slot": 0, "lane": 0, "index": 0, "hz": 1000.0, "origin": "detector",
-               "depth_db": -12, "author": "network", "nid": 1, "nn_assist": "depth", "score": 0.8}]
+               "depth_db": -12, "author": "network", "nid": 1, "nn_assist": tag, "score": 0.8}]
         if retune_author:
             ev.append({"ev": "notch_retune", "t": 400, "slot": 0, "lane": 0, "index": 0, "depth_db": -12,
                        "author": retune_author, "nid": 1})
@@ -1917,6 +1927,25 @@ class NnAssistInLogstatsAndCopilot(unittest.TestCase):
         self.assertEqual(s["nn_assist_placements"], 1)
         self.assertEqual(s["nn_authority"], "assist")
         self.assertEqual(s["author_placements"], {"network": 1})
+
+    def test_memory_attribution_reads_exactly_like_depth_in_logstats_and_copilot(self):
+        copilot = load_copilot()
+        for retune, want_deepest in ((None, None), ("detector", -12)):
+            a = logstats.summarise(self.events(retune, "depth"))
+            b = logstats.summarise(self.events(retune, "memory"))
+            self.assertEqual(b["nn_assist_placements"], 1)
+            self.assertEqual(b["notches"][0]["nn_assist"], "memory")
+            self.assertEqual(b["notches"][0]["detector_deepest_db"], want_deepest)
+            self.assertEqual(a["notches"][0]["detector_deepest_db"], b["notches"][0]["detector_deepest_db"])
+            self.assertEqual(a["author_placements"], b["author_placements"])
+        n = logstats.summarise(self.events(None, "memory"))["notches"][0]
+        self.assertTrue(copilot._by_detector(n))
+        # the ceiling rule ignores a memory-attributed starting depth too
+        self.assertNotIn("ceiling", [f["code"] for f in copilot.findings(self.events(None, "memory"))])
+        ev = self.events("detector", "memory")
+        ev[2]["depth_db"] = -6
+        ev[3]["depth_db"] = -12
+        self.assertIn("ceiling", [f["code"] for f in copilot.findings(ev)])
 
     def test_a_detector_retune_fills_the_detector_depth(self):
         n = logstats.summarise(self.events("detector"))["notches"][0]
