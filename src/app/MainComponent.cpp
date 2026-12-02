@@ -81,6 +81,7 @@ const char* reasonName (NotchController::ClearReason r)
         case NotchController::ClearReason::PartialApplyUnwind: return "partial_apply_unwind";
         case NotchController::ClearReason::SoundcheckReplace:  return "soundcheck_replace";
         case NotchController::ClearReason::RateChange:         return "rate_change";
+        case NotchController::ClearReason::SupervisorRelease:  return "supervisor_release";
     }
     return "unknown";
 }
@@ -97,6 +98,7 @@ const char* retuneReasonName (NotchController::RetuneReason r)
         case NotchController::RetuneReason::Release: return "release";
         case NotchController::RetuneReason::Reclamp: return "reclamp";
         case NotchController::RetuneReason::Ceiling: return "ceiling";
+        case NotchController::RetuneReason::Undo:    return "undo";
     }
     // Same fallthrough as originName and reasonName: an enumerator added
     // without a name here reads as "unknown" in the log rather than
@@ -467,6 +469,58 @@ MainComponent::MainComponent()
     copilotPanel_.onAiModeSelected = [this] (AiMode mode) { setAiMode (mode); };
     copilotPanel_.onDismissProposal = [this] (std::uint32_t id) { aiSupervisor_->dismiss (id); };
     copilotPanel_.onDismissAllProposals = [this] { aiSupervisor_->dismissAll(); };
+
+    // Lane L3b: the operator's APPLY / UNDO clicks. Message thread, synchronous (no async path to
+    // guard). The buttons act on IDS: a proposal or an entry that is gone from the book / the ledger
+    // since the row was painted is a silent no-op. Every refusal is shown as a FIXED sentence.
+    copilotPanel_.onApplyProposal = [this] (std::uint32_t id)
+    {
+        bool onBook = false;
+        for (const auto& p : aiSupervisor_->proposals())
+            onBook = onBook || p.id == id;
+        if (! onBook)
+            return;
+
+        const auto outcome = aiSupervisor_->applyShownProposal (id, AiApplySource::HumanClick);
+        if (outcome.applied)
+            copilotPanel_.setNotice (gui::CopilotPanel::appliedNoticeText(), false);
+        else if (outcome.refusal)
+            copilotPanel_.setNotice (gui::CopilotPanel::refusalText (*outcome.refusal), true);
+        else if (outcome.controllerStatus)
+            copilotPanel_.setNotice (gui::CopilotPanel::controllerStatusText (*outcome.controllerStatus), true);
+        else
+            copilotPanel_.setNotice (gui::CopilotPanel::notAppliedNoticeText(), true);
+    };
+    copilotPanel_.onUndoEntry = [this] (std::uint32_t id)
+    {
+        bool undoable = false;
+        for (const auto& e : aiSupervisor_->aiLedger())
+            undoable = undoable || (e.id == id && e.state == AiEntryState::Applied);
+        if (! undoable)
+            return;
+
+        const auto outcome = aiSupervisor_->undoAiEntry (id);
+        if (outcome.blocked != AiApplyLedger::Block::None)
+            copilotPanel_.setNotice (gui::CopilotPanel::undoBlockedNoticeText (outcome.blocked), true);
+        else if (! outcome.undone)
+            copilotPanel_.setNotice (gui::CopilotPanel::undoFailedNoticeText(), true);
+        else if (outcome.ringing)   // D7: allowed, but the operator is told the bin was ringing
+            copilotPanel_.setNotice (gui::CopilotPanel::ringingNoticeText(), true);
+        else
+            copilotPanel_.setNotice (gui::CopilotPanel::undoneNoticeText(), false);
+    };
+    copilotPanel_.onUndoAll = [this]
+    {
+        const auto blocked = aiSupervisor_->undoBlock();
+        const int n = aiSupervisor_->undoAllAi();
+        if (blocked != AiApplyLedger::Block::None)
+        {
+            copilotPanel_.setNotice (gui::CopilotPanel::undoBlockedNoticeText (blocked), true);
+            return;
+        }
+        copilotPanel_.setNotice (n > 0 ? gui::CopilotPanel::undoneManyNoticeText (n)
+                                       : gui::CopilotPanel::nothingToUndoNoticeText(), false);
+    };
     aiSupervisor_->onChanged = [this] { refreshAiViews(); };
     refreshAiViews();
     addChildComponent (copilotPanel_);   // shown by resized() when the column has room
@@ -1656,6 +1710,12 @@ std::unique_ptr<AiSupervisor> MainComponent::makeAiSupervisor (std::unique_ptr<A
     env.readState = [this] { return readAiState (juce::Time::getMillisecondCounterHiRes()); };
     env.logSink = [this] (const juce::var& v) { if (sessionLogger_.isActive()) sessionLogger_.log (v); };
     env.isAskRunning = [this] { return copilotRunner_ != nullptr && copilotRunner_->isBusy(); };
+    // Lane L3b: the apply path reaches a notch only through this door (and only from
+    // AiSupervisor::applyShownProposal, which part 2 binds to the APPLY button).
+    env.controllerFor = [this] (int slot) -> NotchController*
+    {
+        return slot >= 0 && slot < kMaxSlots ? notchControllers_[(std::size_t) slot].get() : nullptr;
+    };
     // Spend limits survive a restart: the call-start times live in the settings
     // file (wall-clock epoch ms); the supervisor never sees the settings object.
     env.wallMs = [] { return (std::int64_t) juce::Time::currentTimeMillis(); };
@@ -1778,7 +1838,8 @@ void MainComponent::refreshAiViews()
                                                || kind == AiSupervisor::StatusKind::Disabled
                                            ? juce::String()
                                            : supervisor.statusText());
-    copilotPanel_.setProposals (proposals);
+    copilotPanel_.setProposals (proposals, supervisor.applyVerdicts());
+    copilotPanel_.setLedger (supervisor.aiLedger());
 
     // Ghosts on the chart: the proposals of the DISPLAYED slot, at the depth the
     // notch stands at now (read from the controller's snapshot, as the chart does).
@@ -1922,6 +1983,7 @@ AiStateSnapshot MainComponent::readAiState (double riskNowMs)
             // A Detector notch obeys the LIVE slider; the others keep the depth they were set at.
             a.ceilingDb = n.origin == NotchController::Origin::Detector ? sliderCeiling : n.deepestDb;
             a.origin = n.origin; a.placedBy = n.placedBy; a.lastChangedBy = n.lastChangedBy;
+            a.held = n.aiHeld; a.supervisorRelease = n.supervisorRelease;   // lane L3b
 
             // Age as the supervisor has seen it: the snapshot carries none, and
             // NotchController is out of scope for this phase.
@@ -2946,6 +3008,10 @@ void MainComponent::armSoundcheck (const std::vector<SoundcheckController::Targe
 
 void MainComponent::setSoundcheckLock (const SoundcheckLock lock)
 {
+    // Lane L3b (D18): a measuring run starts -> a running AI release must not keep climbing under it, and
+    // an answer in flight / a proposal on the book described a chain the run is about to move.
+    if (lock == SoundcheckLock::Measuring && soundcheckLock_ != SoundcheckLock::Measuring)
+        aiSupervisor_->invalidate();
     soundcheckLock_ = lock;
     refreshNetworkActs();   // lane C2: lane M measuring disarms the network
 

@@ -304,7 +304,7 @@ Không đổi gì ở phần xử lý âm thanh: mức ra không đổi.
 |---|---|---|
 | `TẮT` | Không chạy. Detector làm việc như thường. | không đổi |
 | `BÓNG` (mặc định) | Mạng nơ-ron chấm điểm từng ứng viên và ghi vào log. | không đổi |
-| `GỢI Ý` | Thêm: AI (LLM, dùng khoá của bạn) tự xem buổi diễn khi có sự kiện và **đề xuất**. | không đổi |
+| `GỢI Ý` | Thêm: AI (LLM, dùng khoá của bạn) tự xem buổi diễn khi có sự kiện và **đề xuất**. | đổi **chỉ khi bạn bấm `ÁP DỤNG`** (xem dưới) |
 | `TỰ LÁI` | AI tự áp dụng. **Chưa có ở bản này** — nấc bị khoá, cạnh công tắc ghi `TỰ LÁI: bản sau`. | — |
 
 **Mạng nơ-ron và độ sâu khởi điểm (lane C2 — khoá, 0 dB trong bản này).** Khi mạng nơ-ron có model **thật** qua
@@ -318,8 +318,28 @@ Soundcheck; chỉ có hiệu lực ở AUTO. Mức đổi tối đa là 6 dB sâ
 quyền `shadow`, nên ở bản này cơ chế này không bao giờ bật, ở mọi nấc.** Muốn có model thật, team test cần bấm
 `GOOD` / `FALSE` trên các notch và gửi lại log — xem `installer/TESTER-NOTES.md`.
 
-**Bản này không để AI đụng vào notch.** Mọi đề xuất chỉ để xem (nhãn `ĐỀ XUẤT chỉ xem ở bản này`); nút
-`ÁP DỤNG` bị khoá, chỉ có `BỎ` và `BỎ HẾT`. Mức ra không đổi ở bất kỳ nấc nào.
+**AI không tự đụng vào notch; người bấm thì mới đổi (lane L3b).** Mỗi dòng `ĐỀ XUẤT` có nút `ÁP DỤNG` và
+`BỎ`. `ÁP DỤNG` sáng khi bộ kiểm của app nói đề xuất đó áp dụng được **ngay lúc này**; khi không, nút mờ đi và dưới
+dòng có **một câu cố định** nói vì sao (ví dụ "Chỉ áp dụng được ở chế độ AUTO.", "Đề xuất đã cũ: thiết bị hoặc cấu
+hình vừa đổi.", "Còn nguy cơ hú, chưa nhả được."). Một cú bấm = **một đề xuất, tối đa một bậc**, không hỏi lại
+(vì hoàn tác được). Mọi chữ trên nút và câu từ chối là chữ cố định của app, không phải lời của AI. Mức ra đổi **chỉ
+khi bạn bấm**, và theo từng loại:
+
+- **Đào sâu:** sâu thêm đúng một bậc của thang −6 / −12 / −18 / −24 dB (**tối đa 6 dB**), ở một notch detector đã
+  đặt, dốc 10 ms, không bao giờ vượt trần hiện có.
+- **Giữ:** **0 dB lúc bấm.** Notch chỉ không bị nhả trong 30–600 s.
+- **Nhả:** trả lại độ sâu: **10 s đầu sau cú bấm không đổi gì**, rồi **một bậc mỗi 10 s**; từ chối khi slot đang có nguy cơ hú;
+  huỷ nếu nguy cơ hú nổi lên. Không đào sâu / giữ trên notch đang nhả; hoàn tác chỉ trả một bậc mỗi lần.
+
+**Hoàn tác.** Bảng `COPILOT` có hai mục chung một vùng danh sách, chuyển bằng công tắc ở hàng tiêu đề: `ĐỀ XUẤT`
+và `ĐÃ ÁP DỤNG` (mới nhất ở trên, cuộn được). Mỗi dòng đã áp dụng cho biết nó đã làm gì (ví dụ `Đào sâu notch
+3.2 kHz: −9.0 dB → −12.0 dB`) và trạng thái: `đang áp dụng` (có nút `HOÀN TÁC`), `đã hoàn tác`, `đã bị thay` (notch
+đã đổi sau đó nên app không dám đưa về) hoặc `không hoàn tác được` (một lần nhả đã chạy xong: notch đã xoá, chỉ có
+thể đặt lại). `HOÀN TÁC HẾT AI` đi ngược sổ, mới nhất trước. Hoàn tác khi bin đang rung vẫn được phép (nó là thao
+tác của người, dốc 10 ms), nhưng dòng trạng thái báo "Đã hoàn tác, nhưng notch này còn rung. Theo dõi." Kết quả
+mỗi cú bấm hiện thành một câu trên dòng trạng thái khoảng 8 giây. Khi có đề xuất hoặc mục sổ, dòng giải thích của nấc
+`GỢI Ý` nhường chỗ cho danh sách (bảng này thấp: 190 px ở cửa sổ 1440×920). **Ở cửa sổ thấp nhất (1200×700) bảng
+`COPILOT` bị ẩn hẳn** — như trước lane L3b — nên không thấy và không áp dụng được đề xuất; kéo cao cửa sổ lên.
 
 **`GỢI Ý` gọi AI khi nào.** Không theo đồng hồ mà theo sự kiện: một tần số vừa bị đặt notch lần thứ ba trong
 10 phút, một notch nằm ở trần độ sâu từ 30 giây, hoặc 10 phút đã trôi qua và bảng notch có thay đổi. Cách
@@ -340,8 +360,8 @@ tự biến mất khi không còn đúng nữa: notch đã đổi, hoặc — v�
 
 **Ai đã làm gì với notch này.** Bảng `ACTIVE NOTCHES` có cột `BY`: `D` detector, `H` người, `N` mạng nơ-ron,
 `A` AI (LLM); `D>A` nghĩa là detector đặt, AI chỉnh sau. Trên biểu đồ, notch do AI hoặc mạng nơ-ron chỉnh có
-thêm chữ `A` / `N` trên cờ và một ô vuông nhỏ ở đỉnh nêm. Ở bản này bạn chỉ thấy `D` và `H`, vì chưa có gì
-cho AI áp dụng. `H` gồm cả notch đến từ preset và từ `ÁP DỤNG` của soundcheck (đều do người khởi động), và
+thêm chữ `A` / `N` trên cờ và một ô vuông nhỏ ở đỉnh nêm. Sau một cú `ÁP DỤNG` notch hiện `D>A`; sau
+`HOÀN TÁC` nó hiện `D>H` (hoàn tác là thao tác của người) và mất ô vuông. `H` gồm cả notch đến từ preset và từ `ÁP DỤNG` của soundcheck (đều do người khởi động), và
 lần xoá do nạp preset hay restart thiết bị cũng ghi là `human`. File log ghi tác giả cho từng thao tác
 (`author`).
 

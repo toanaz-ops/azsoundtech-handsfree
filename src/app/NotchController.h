@@ -77,7 +77,12 @@ public:
         SoundcheckReplace,
         // Review 2026-11-09 LOW-3: the sample rate changed and the notch's
         // frequency is at or above the new Nyquist.
-        RateChange
+        RateChange,
+        // Lane L3b: the last rung of a SUPERVISOR release (a human applied an AI
+        // `propose_release`). The only clear an AI proposal can cause, and it is
+        // reached through the lane-G release ladder, never directly. Skips room
+        // memory: the AI judged the notch not worth keeping.
+        SupervisorRelease
     };
 
     static constexpr int kChannels   = 2;
@@ -157,7 +162,8 @@ public:
 
     // Why a notch's depth moved. Lane D writes it into the session log as
     // `reason` on a notch_retune line.
-    enum class RetuneReason : std::uint8_t { Deepen, Release, Reclamp, Ceiling };
+    // Lane L3b: Undo = a human took an AI depth change back (ramped, state kept).
+    enum class RetuneReason : std::uint8_t { Deepen, Release, Reclamp, Ceiling, Undo };
 
     // Ladder arithmetic. Pure and static, so it is testable without a rig.
     //
@@ -241,6 +247,91 @@ public:
                    Origin origin);
     void clearNotch (int channel, int index, ClearReason reason = ClearReason::Manual);
     void clearAll (ClearReason reason = ClearReason::ClearAll);
+
+    // === Lane L3b: the AI apply entry points (spec 5.1, 5.4) ===============
+    // Message thread. Each takes modelMutex_, RE-VALIDATES under it (the app
+    // layer's check may be a snapshot old) and changes the model only through
+    // the lane-G machinery: a retune is pushRetuneLocked (same freq and Q, so
+    // NotchChain ramps the depth over 10 ms and KEEPS the filter state); a
+    // release arms the existing release ladder. NOTHING here calls setNotch
+    // (it would re-close lockedAtMs and reset the ladder) and nothing clears a
+    // notch directly. Only Origin::Detector notches are addressable, by `nid`
+    // (the controller-local id) plus `expectHz` (+-1 analysis bin).
+    //
+    // `author` is attribution only; the apply path passes Author::Llm for an AI
+    // proposal a human approved (decision D16.2) and Author::Human for an undo.
+    enum class AiApplyStatus : std::uint8_t
+    {
+        Ok, NotFound, FrequencyMismatch, NotDetectorOrigin, InvalidArgument,
+        NotDeeper, BeyondCeiling, MoreThanOneRung,
+        RingRiskNotLow,      // release only: the slot's ring risk is not valid-and-low
+        ReleaseRunning,      // a supervisor release is already climbing on this slot
+        HoldActive,          // release on a held notch
+        NotReleasing,        // cancelRelease: no supervisor release is running on that notch
+        StateChanged,        // an undo: the notch is no longer in the state the AI left it in
+        Rejected,            // pushRetuneLocked refused the depth (range / sample rate)
+        // Fix round 2 (D18): a deepen or a hold on a notch whose supervisor release is climbing (the ladder
+        // would take the rung back ~10 s later), and a hold on a notch that already has one.
+        NotchReleasing,
+        HoldAlreadyActive
+    };
+    [[nodiscard]] static const char* aiApplyStatusName (AiApplyStatus status) noexcept;
+
+    struct AiApplyResult
+    {
+        AiApplyStatus status = AiApplyStatus::NotFound;
+        int    lane = -1, index = -1;
+        double fromDb = 0.0, toDb = 0.0;      // depth before / after (a release: the depth at the click)
+        double priorDeepestDb = 0.0;          // deepestDb before the call (for the undo)
+        int    priorReleasedSteps = 0;
+        std::uint32_t revision = 0;           // the notch's depth revision AFTER the call
+        [[nodiscard]] bool ok() const noexcept { return status == AiApplyStatus::Ok; }
+    };
+
+    // propose_deepen: `targetDb` must be exactly the next ladder rung (or the
+    // ceiling when that comes first), strictly deeper than the running depth,
+    // by at most ONE rung, never past ceilingDbFor. deepestDb follows, the
+    // deepen gate re-arms, the quiet clock restarts.
+    AiApplyResult retuneNotch (std::uint32_t nid, double expectHz, double targetDb, Author author);
+    // propose_hold: holdSeconds 30..600 of LIVE time during which the quiet
+    // clock does not accumulate. The quiet clock ONLY: detection, deepening,
+    // reclamp, the ceiling and ring risk run as before. 0 dB at apply time.
+    AiApplyResult holdNotch (std::uint32_t nid, double expectHz, int holdSeconds, Author author);
+    // propose_release: arms the lane-G release ladder (one rung per kReleaseStepMs,
+    // final clear = ClearReason::SupervisorRelease, no room memory). A notch that
+    // is already on the shallowest rung waits one step before it clears. Cancelled
+    // by ring risk at the freeze level and by any reinforcement of the bin.
+    AiApplyResult requestRelease (std::uint32_t nid, double expectHz, Author author);
+
+    // The inverses (spec 5.4). Each acts only if the notch is still in the state
+    // the AI left it in; otherwise StateChanged / NotReleasing and NOTHING moves.
+    // undoRetune: depth, revision and (restored) deepestDb. Allowed while the bin
+    // rings (D7: a human action, ramped 10 ms, shallower only).
+    // The restore depth must be < 0 dB, deeper than 0 and at most ONE rung shallower than the running
+    // depth (the AI deepened exactly one rung; an undo is never a bigger step back than that).
+    AiApplyResult undoRetune (std::uint32_t nid, double expectDepthDb, std::uint32_t expectRevision,
+                              double restoreDb, double restoreDeepestDb, Author author);
+    AiApplyResult cancelHold (std::uint32_t nid);
+    // cancelRelease: clears the flag. restoreDb finite = retune back toward it: AT MOST ONE rung deeper than
+    // the running depth per call (a multi-rung jump back is never one step), clamped to the live ceiling and
+    // only if deeper than where the ladder left the notch; releasedSteps drops by the rung returned.
+    // NaN = flag only (the notch stays where the ladder left it).
+    AiApplyResult cancelRelease (std::uint32_t nid, double restoreDb, Author author);
+    // True when the slot's ring risk is valid and at or above the release-freeze
+    // level (both sides 0..1 products). Part 2's D7 chip reads it.
+    [[nodiscard]] bool isRingRiskRaised() const;
+
+    // The authoritative state of one notch for the undo ledger, read under the
+    // model lock (the published snapshot only refreshes when an audio block
+    // arrives, so it still shows the OLD state right after an apply).
+    struct AiNotchProbe
+    {
+        bool   found = false;
+        double depthDb = 0.0, deepestDb = 0.0;
+        std::uint32_t revision = 0;
+        bool   held = false, supervisorRelease = false;
+    };
+    [[nodiscard]] AiNotchProbe probeNotchByNid (std::uint32_t nid) const;
 
     // Owner decision D-05: a preset loaded mid-show is ADOPTED -- its notches
     // enter the model with Origin::Preset and auto-release treats them like
@@ -466,6 +557,10 @@ public:
     // so a test can tell "resolves to the slider" from "IS the slider".
     double rawCeilingDbForTest    (int channel, int index) const;
     int    releasedStepsForTest   (int channel, int index) const;
+    // Lane L3b test accessors (model state only; no decision reads them).
+    bool   supervisorReleaseForTest (int channel, int index) const;
+    double aiHoldUntilLiveMsForTest (int channel, int index) const;
+    std::uint32_t revisionForTest   (int channel, int index) const;
     double stageChangedAtMsForTest (int channel, int index) const;
     // Forces the pair the release freeze reads (spec 4.5 seam, M-6):
     // {valid, score}. nullopt restores the real frameScoreValid_/frameMaxScore_.
@@ -571,6 +666,10 @@ public:
         Author        placedBy      = Author::Detector;
         Author        lastChangedBy = Author::Detector;
         std::uint32_t nid           = 0;
+        // Lane L3b: an AI hold is running / a supervisor release is climbing.
+        // Appended after nid; display and the AI state file only.
+        bool          aiHeld            = false;
+        bool          supervisorRelease = false;
     };
 
     struct SnapshotBuffer
@@ -668,6 +767,20 @@ private:
         Author        placedBy      = Author::Detector;
         Author        lastChangedBy = Author::Detector;
         std::uint32_t nid           = 0;
+
+        // --- lane L3b AI apply state. Re-initialised by setNotchImpl and
+        // lowered by pushClearLocked, like the ladder fields above (B-2).
+        // aiHoldUntilLiveMs: liveMs_ at which an AI hold ends (<= liveMs_ = none).
+        // Read ONLY by the quiet-clock line of the release ladder.
+        double        aiHoldUntilLiveMs = 0.0;
+        // A supervisor release is climbing: the ladder's steps and its final
+        // clear are attributed to the AI, and the final clear skips room memory.
+        bool          supervisorRelease = false;
+        Author        releaseAuthor     = Author::Llm;
+        // ++ by pushRetuneLocked on every depth change: an undo acts only if the
+        // revision it recorded is still current (depth equality alone passes
+        // after a deepen -> release -> deepen round trip).
+        std::uint32_t revision          = 0;
     };
 
     static constexpr int slotOf (int channel, int index) { return channel * kSlots + index; }
@@ -694,6 +807,11 @@ private:
     // lockedAtMs, destroying lane D's age label (B-1).
     bool pushRetuneLocked (int channel, int index, double newDepthDb, RetuneReason reason,
                            Author author);
+    // modelMutex_ HELD. The active notch with this nid, or null (r.status = NotFound).
+    // On success r.lane / r.index are filled.
+    ModelNotch* findNotchByNidLocked (std::uint32_t nid, AiApplyResult& r);
+    // Same, plus: Origin::Detector and |frequency - expectHz| <= one analysis bin.
+    ModelNotch* findAiTargetLocked (std::uint32_t nid, double expectHz, AiApplyResult& r);
 
     // --- "Room memory" (spec 4.6, Q3/Q6/Q10) ------------------------------
     // What a bin needed LAST time, so a howl that comes back inside

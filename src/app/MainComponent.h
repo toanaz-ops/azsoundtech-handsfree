@@ -443,8 +443,10 @@ public:
     // Lane L3a: the AI mode and the headless supervisor. setAiMode stores the
     // REQUESTED mode, saves settings, gates shadow scoring on every controller
     // (Off = no AI runs at all) and tells the supervisor. It never touches a
-    // notch: this phase changes the audio by exactly 0 dB. The proposal rows
-    // read aiSupervisor() and call dismiss()/dismissAll() on the non-const one.
+    // notch. The proposal rows read aiSupervisor() and call dismiss()/dismissAll(); since
+    // lane L3b the operator's APPLY / HOAN TAC clicks reach applyShownProposal /
+    // undoAiEntry / undoAllAi through it, the ONLY way the AI changes a notch (and only
+    // when a person presses a button: the LLM ceiling stays Suggest until lane L3c).
     void setAiMode (AiMode mode);
     [[nodiscard]] AiMode aiMode() const noexcept { return settings_.aiMode; }
     [[nodiscard]] AiSupervisor& aiSupervisor() noexcept { return *aiSupervisor_; }

@@ -265,7 +265,9 @@ std::vector<AiLiveNotch> buildLiveNotches (const AiStateSnapshot& state, double 
             if (g == 0)
                 continue;
             AiLiveNotch l;
-            l.nid = g; l.lane = n.lane; l.index = n.index; l.hz = n.hz; l.depthDb = n.depthDb;
+            l.nid = g; l.slot = s.slot; l.lane = n.lane; l.index = n.index; l.hz = n.hz; l.depthDb = n.depthDb;
+            l.ringRiskValid = s.hasRingRiskScore; l.ringRiskScore = s.ringRiskScore;
+            l.held = n.held; l.supervisorRelease = n.supervisorRelease;
             l.ceilingDb = n.ceilingDb; l.origin = n.origin;
             l.binHz = (float) (state.binHz > 0.0 ? state.binHz : binHzHint);
             l.ringRisk = s.ringRisk;
@@ -279,6 +281,7 @@ std::vector<AiLiveNotch> buildLiveNotches (const AiStateSnapshot& state, double 
 
 AiSupervisor::AiSupervisor (Environment env)
     : env_ (std::move (env))
+    , ledger_ (AiApplyLedger::Environment { env_.controllerFor, env_.nowMs, env_.logSink })
 {
     jassert (env_.nowMs != nullptr && env_.launcher != nullptr && env_.readState != nullptr);
     appStartMs_ = env_.nowMs();
@@ -353,6 +356,11 @@ void AiSupervisor::bumpGeneration()
 void AiSupervisor::invalidate()
 {
     bumpGeneration();
+    // Lane L3b: a world-changing event. A proposal accepted before it can no longer be
+    // applied, and a supervisor release still climbing is cancelled (flag only): with
+    // detection off (BYPASS) nothing would freeze it, and nobody is watching.
+    ++epoch_;
+    ledger_.onInvalidate();
     if (inFlight_)
     {
         const auto call = *inFlight_;
@@ -538,6 +546,7 @@ void AiSupervisor::tick()
     if (lastTickMs_ >= 0 && nowMs - lastTickMs_ < kTickIntervalMs)
         return;
     lastTickMs_ = nowMs;
+    ledger_.refresh();   // lane L3b: demote entries whose notch moved on (a handful of probes)
 
     // Below Suggest there is nothing to decide and (once the book is empty)
     // nothing to expire: do not pay for a snapshot of 16 slots.
@@ -548,6 +557,9 @@ void AiSupervisor::tick()
     }
 
     const auto state = env_.readState();
+    lastState_ = state;
+    haveLastState_ = true;
+    ++stateSeq_;
     configured_ = state.configured;
     if (state.binHz > 0.0)
         binHzHint_ = state.binHz;
@@ -748,6 +760,9 @@ void AiSupervisor::onResult (std::uint32_t generation, const CopilotRunResult& r
 
     // Validate against the notches as they are NOW, not as the state file had them.
     const auto state = env_.readState();
+    lastState_ = state;
+    haveLastState_ = true;
+    ++stateSeq_;
     std::map<std::uint32_t, NotchWhere> where;
     const auto live = buildLiveNotches (state, binHzHint_, &where);
 
@@ -782,6 +797,7 @@ void AiSupervisor::onResult (std::uint32_t generation, const CopilotRunResult& r
         sp.slot = w->second.slot; sp.lane = w->second.lane; sp.index = w->second.index;
         sp.hz = w->second.hz;
         sp.receivedMs = nowMs;
+        sp.epoch = epoch_;
         proposals_.push_back (sp);
         log (aiProposalEventToVar (call.generation, p));
     }
@@ -827,4 +843,118 @@ juce::String AiSupervisor::statusText() const
             return viText ("AI \xc2\xb7 h\xe1\xba\xbft l\xc6\xb0\xe1\xbb\xa3t phi\xc3\xaan n\xc3\xa0y");
     }
     return {};
+}
+
+//==============================================================================
+// Lane L3b: apply and undo.
+
+AiPolicyState AiSupervisor::policyFor (const AiStateSnapshot& state, const ShownProposal& proposal) const
+{
+    AiPolicyState policy;
+    policy.engineMode = state.engineMode;
+    policy.measuring = state.measuring;
+    policy.effectiveLlmMode = effectiveLlmMode();
+    policy.currentEpoch = epoch_;
+    policy.nowMs = now();
+    policy.lastReleaseAppliedMs = ledger_.lastReleaseAppliedMs();
+    policy.releasesAppliedThisTurn = ledger_.releasesAppliedForGeneration (proposal.generation);
+    return policy;
+}
+
+std::vector<AiSupervisor::ApplyVerdict> AiSupervisor::applyVerdicts() const
+{
+    if (proposals_.empty())
+        return {};
+    std::vector<ApplyVerdict> out;
+    out.reserve (proposals_.size());
+    if (! haveLastState_ || shutDown_)
+    {
+        for (const auto& sp : proposals_)
+            out.push_back ({ sp.id, AiRefusal::UnknownNid });   // nothing captured yet: refuse, never guess
+        return out;
+    }
+    // Read-only by construction: the state is the one the last tick captured, not a fresh readState().
+    const auto live = buildLiveNotches (lastState_, binHzHint_, nullptr);
+    for (const auto& sp : proposals_)
+    {
+        ApplyVerdict v;
+        v.id = sp.id;
+        v.refusal = validateApply (sp.proposal, sp.epoch, live, policyFor (lastState_, sp), AiApplySource::HumanClick);
+        out.push_back (v);
+    }
+    return out;
+}
+
+AiApplyLedger::ApplyOutcome AiSupervisor::applyShownProposal (std::uint32_t proposalId, AiApplySource source)
+{
+    AiApplyLedger::ApplyOutcome out;
+    const ShownProposal* shown = nullptr;
+    for (const auto& p : proposals_)
+        if (p.id == proposalId)
+        {
+            shown = &p;
+            break;
+        }
+    if (shown == nullptr || shutDown_)
+    {
+        out.refusal = AiRefusal::UnknownNid;   // the proposal is not on the book (any more)
+        return out;
+    }
+    const ShownProposal sp = *shown;   // the book may change under us (changed() callbacks)
+
+    // The state NOW, not the last tick's: the operator's click lands up to 500 ms after it.
+    const auto state = env_.readState();
+    const auto live = buildLiveNotches (state, binHzHint_, nullptr);
+
+    const auto policy = policyFor (state, sp);
+
+    out = ledger_.apply (sp.proposal, sp.id, sp.generation, sp.epoch, live, policy, source);
+    if (out.applied)
+    {
+        // Its fate is the ai_decision "applied" line the ledger wrote: no dismissed/expired twin.
+        for (std::size_t i = 0; i < proposals_.size(); ++i)
+            if (proposals_[i].id == sp.id)
+            {
+                proposals_.erase (proposals_.begin() + (std::ptrdiff_t) i);
+                break;
+            }
+    }
+    changed();
+    return out;
+}
+
+AiApplyLedger::Block AiSupervisor::undoBlock() const
+{
+    // The state NOW (an undo is a click): while lane M measures or the engine is in SOUNDCHECK the
+    // notches are part of a measurement run and must not move under it. BYPASS does not block (D18).
+    const auto state = env_.readState();
+    if (state.measuring)
+        return AiApplyLedger::Block::Measuring;
+    if (state.engineMode == AiEngineMode::Soundcheck)
+        return AiApplyLedger::Block::EngineSoundcheck;
+    return AiApplyLedger::Block::None;
+}
+
+AiApplyLedger::UndoOutcome AiSupervisor::undoAiEntry (std::uint32_t entryId)
+{
+    const auto block = undoBlock();
+    const auto out = block != AiApplyLedger::Block::None ? ledger_.refuseUndo (entryId, block) : ledger_.undo (entryId);
+    changed();
+    return out;
+}
+
+int AiSupervisor::undoAllAi()
+{
+    const auto block = undoBlock();
+    if (block != AiApplyLedger::Block::None)
+    {
+        for (const auto& e : ledger_.entries())
+            if (e.state == AiEntryState::Applied)
+                ledger_.refuseUndo (e.id, block);
+        changed();
+        return 0;
+    }
+    const int n = ledger_.undoAll();
+    changed();
+    return n;
 }

@@ -165,12 +165,23 @@ thêm `author`, `nid`; (C2) `nn_assist: "depth"|"persist"`. Sự kiện mới: `
 status, usage), `ai_proposal`, `ai_decision`. `tools/logstats.py`, luật của `copilot.py` và
 `tools/nn/dataset.py` chỉ đếm `author == "detector"` trừ khi nói khác (D8).
 
+**L3b (trường thêm, schema vẫn 4):** `ai_decision.decision` có thêm `applied` / `undone`; kèm `source` (`human_click`; L3c:
+`autonomous`), `entry` (số thứ tự trong sổ hoàn tác), `from_db` / `to_db` (đào sâu), `hold_s`, `state` (`applied` / `undone` /
+`superseded` / `not_undoable`), `ringing`, (D18: bỏ `undo: true`). Từ chối một lần ÁP DỤNG vẫn là `decision: "refused"` + `refusal` (tên của `AiRefusal` hoặc của
+`NotchController::AiApplyStatus`). **D18 thêm bốn giá trị `decision`:** `undo_refused` (một lần hoàn tác không xảy ra; `refusal`
+= tên trạng thái controller hoặc `newer_entry_first` / `measuring` / `engine_soundcheck`; mục vẫn `applied` nếu bị chặn), `superseded`
+(mục sổ thôi hoàn tác được: `reason` = `notch_moved_on` / `hold_expired` / `release_completed` / `release_cancelled`, kèm `entry`, `state`),
+`invalidated` (`invalidate()` huỷ một lần nhả đang leo; kèm `entry`, `state`). Giá trị `decision` là chuỗi tự do với `logstats.py`
+và `copilot.py` (chỉ đếm dòng `ai_decision`, không rẽ nhánh theo giá trị).
+`notch_retune.reason` có thêm `undo`; `notch_clear.reason` có thêm `supervisor_release`. `author` của một đề xuất AI do người bấm
+là `llm` (D16 mục 2). Các công cụ Python đọc `reason` / `author` như chuỗi tự do nên không đổi.
+
 ## 8. Pha
 
 | Pha | Nội dung | Mức thay đổi dự kiến |
 |---|---|---|
 | **L3a** | công tắc chế độ, `Author` + `nid`, đánh dấu, schema 4, `--supervise`, GỢI Ý chỉ xem (`ÁP DỤNG` tắt, chỉ `BỎ`) | **0 dB ở mọi ngõ ra** |
-| **L3b** | `retuneNotch` / `holdNotch` / `requestRelease`, bộ kiểm, người bấm `ÁP DỤNG`, sổ hoàn tác | chỉ khi người bấm: đào sâu ≤ 6 dB ở một tần số; nhả trả lại tối đa độ sâu notch trong ≥ 30 s |
+| **L3b** | `retuneNotch` / `holdNotch` / `requestRelease`, bộ kiểm, người bấm `ÁP DỤNG`, sổ hoàn tác | chỉ khi người bấm: đào sâu ≤ 6 dB ở một tần số; nhả trả lại tối đa độ sâu notch: bậc đầu 10 s sau cú bấm, rồi một bậc mỗi 10 s (−12 xoá sau 20 s, −24 sau 40 s) |
 | **L3c** | LLM TỰ LÁI (tự áp dụng) | như L3b, không cần bấm; ≤ 12 lượt/giờ, một lần nhả mỗi slot |
 | **C2** | mạng nơ-ron TỰ LÁI (K1) — **khoá tới khi có model thật qua cổng assist** | sâu thêm ≤ 6 dB trong ≥ 300 ms ở tần số detector đã chọn |
 

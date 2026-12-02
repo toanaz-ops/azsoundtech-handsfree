@@ -21,6 +21,7 @@
 #pragma once
 
 #include "app/AiAction.h"
+#include "app/AiApplyLedger.h"
 #include "app/AiMode.h"
 #include "app/NotchController.h"
 #include "app/SidecarRunner.h"
@@ -59,8 +60,7 @@ constexpr AiMode kNetworkAiCeiling = AiMode::Shadow;
 
 //==============================================================================
 // What the supervisor reads of the world, as plain data.
-enum class AiEngineMode : std::uint8_t { Auto, Soundcheck, Bypass };
-// AiRingRisk lives in AiAction.h (the validator reads it).
+// AiEngineMode and AiRingRisk live in AiAction.h (the validator reads them).
 
 struct AiStateNotch
 {
@@ -69,6 +69,7 @@ struct AiStateNotch
     float         hz = 0.0f, q = 0.0f, depthDb = 0.0f, ceilingDb = 0.0f;
     NotchController::Origin origin = NotchController::Origin::Detector;
     Author        placedBy = Author::Detector, lastChangedBy = Author::Detector;
+    bool          held = false, supervisorRelease = false;   // lane L3b: an AI hold / supervisor release is running
     double        seenS = 0.0;   // seconds since the supervisor FIRST OBSERVED this notch (not the notch's true age)
 };
 
@@ -145,6 +146,11 @@ struct ShownProposal
     int           slot = 0, lane = 0, index = 0;
     float         hz = 0.0f;         // the live notch's frequency when accepted
     std::int64_t  receivedMs = 0;
+    // Lane L3b: the supervisor's WORLD epoch when it was accepted (device restart,
+    // preset load, CLEAR ALL, engine mode, AI mode -- see AiSupervisor::epoch()).
+    // validateApply refuses a proposal whose epoch is no longer the current one.
+    // NOT `generation`: that also moves on every call the supervisor starts.
+    std::uint32_t epoch = 0;
 };
 
 class AiSupervisor
@@ -163,6 +169,10 @@ public:
         std::function<std::int64_t()> wallMs;
         std::function<std::vector<std::int64_t>()> loadCallStarts;   // read at construction and by reloadPersistedState()
         std::function<void (const std::vector<std::int64_t>&)> saveCallStarts;   // newest kMaxPersistedCallStarts
+        // Lane L3b: the controller of a routing slot (null = unknown). Empty = the
+        // apply path is unavailable and every apply is refused. The ONLY door through
+        // which a proposal can reach a notch.
+        AiControllerLookup controllerFor;
     };
 
     // Limits (decision D6). Public so tests and the GUI read the same numbers.
@@ -240,6 +250,43 @@ public:
     void dismiss (std::uint32_t id);
     void dismissAll();
 
+    // --- lane L3b: apply and undo (message thread) ---------------------------
+    // The ONLY way a proposal changes a notch. Part 2's APPLY button calls
+    // applyShownProposal (id, HumanClick); the self-apply source is refused below
+    // Act, which kLlmAiCeiling holds at Suggest until lane L3c.
+    //
+    // Re-reads the live state NOW (not the last tick's), runs validateApply, then the
+    // controller's own re-validation under its lock. On success the proposal leaves
+    // the book (its fate is the ai_decision "applied" line) and a ledger entry is
+    // created.
+    // No default for `source`: every caller states who is applying (a default HumanClick made a forgotten
+    // argument look like a person's click).
+    AiApplyLedger::ApplyOutcome applyShownProposal (std::uint32_t proposalId, AiApplySource source);
+    AiApplyLedger::UndoOutcome undoAiEntry (std::uint32_t entryId);
+    /** Why an undo would be refused right now (lane M measuring, engine in SOUNDCHECK), else None. Fresh read. */
+    [[nodiscard]] AiApplyLedger::Block undoBlock() const;
+
+    /** Would APPLY be accepted for this shown proposal right now? nullopt = yes. Read-only: it runs the
+        same validator as applyShownProposal against the live state and changes nothing. */
+    struct ApplyVerdict
+    {
+        std::uint32_t id = 0;
+        std::optional<AiRefusal> refusal;
+        bool operator== (const ApplyVerdict& o) const noexcept { return id == o.id && refusal == o.refusal; }
+    };
+    /** One verdict per proposal on the book, in book order. Genuinely read-only: it validates against the
+        state the last tick() (or the last call's result) captured and never reads the app, so calling it any
+        number of times between ticks cannot move the next tick's decisions or log lines. A click
+        re-validates against the live state anyway, so a verdict up to 500 ms old can only grey a button
+        late, never apply wrongly. With no captured state yet every verdict is a refusal. */
+    [[nodiscard]] std::vector<ApplyVerdict> applyVerdicts() const;
+    /** "HOAN TAC HET AI": every applied entry, newest first. Returns how many were undone. */
+    int undoAllAi();
+    [[nodiscard]] const std::vector<AiLedgerEntry>& aiLedger() const noexcept { return ledger_.entries(); }
+    /** The world epoch: bumped by invalidate() (device restart, preset load, CLEAR ALL, engine
+        mode, AI mode, consent withdrawn). A proposal accepted under an older one cannot be applied. */
+    [[nodiscard]] std::uint32_t epoch() const noexcept { return epoch_; }
+
     /** Fired when status() or proposals() change. */
     std::function<void()> onChanged;
 
@@ -262,6 +309,8 @@ public:
 
     // --- test seams -----------------------------------------------------------
     void setAiProposalsForTest (std::vector<ShownProposal> proposals);
+    /** Captures the state exactly as a tick() would (the snapshot tool has no running timer): applyVerdicts() judges from it. */
+    void captureStateForTest() { lastState_ = env_.readState(); haveLastState_ = true; ++stateSeq_; }
     /** The first call waits kMinGapMs from app start (a restart must not reset the gap); a test that is not about that skips it. */
     void skipStartupGapForTest() { appStartMs_ = env_.nowMs() - kMinGapMs; }
 
@@ -280,6 +329,7 @@ private:
 
     void bumpGeneration();
     void expireProposals (const AiStateSnapshot& state, std::int64_t nowMs);
+    [[nodiscard]] AiPolicyState policyFor (const AiStateSnapshot& state, const ShownProposal& proposal) const;
     void trackCeiling (const AiStateSnapshot& state, std::int64_t nowMs);
     [[nodiscard]] std::optional<AiTrigger> pickTrigger (const AiStateSnapshot& state, std::int64_t nowMs);
     void startCall (const AiStateSnapshot& state, AiTrigger trigger, std::int64_t nowMs);
@@ -297,6 +347,11 @@ private:
     int sessionBudget_ = kDefaultSessionBudget;
     int callsThisSession_ = 0;
     std::uint32_t generation_ = 0;
+    std::uint32_t epoch_ = 0;                    // lane L3b: see epoch()
+    AiStateSnapshot lastState_;                  // lane L3b: what the last tick()/onResult() read; applyVerdicts() uses only this
+    bool haveLastState_ = false;
+    std::uint32_t stateSeq_ = 0;
+    AiApplyLedger ledger_;
     std::uint32_t nextProposalId_ = 1;
     bool shutDown_ = false;
     bool configured_ = false;   // cached from the last tick, for status()

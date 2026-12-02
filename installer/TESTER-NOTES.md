@@ -1,5 +1,32 @@
 # Ghi chú cho team test — AZ Soundtech Hands-free v1.7.0
 
+## Đang chờ bản sau — lane L3b (bạn bấm `ÁP DỤNG` đề xuất của AI, và `HOÀN TÁC`): CHƯA đóng gói
+
+> ### Việc bạn làm được ngay, bản nào cũng vậy
+> **Bấm `GOOD` hoặc `FALSE` trên các notch trong mọi buổi test** (GOOD = đúng là hú, FALSE = đặt oan) và **gửi lại các
+> file log `session-*.jsonl`** ở `%APPDATA%\AZSoundtech\HandsFree\logs\`. Cần **≥ 300 verdict từ ≥ 6 buổi** thì mới huấn luyện nổi
+> model mạng nơ-ron đáng tin. Chi tiết ở mục lane C2 bên dưới.
+
+**Âm thanh đổi ở bản này, nhưng chỉ khi bạn bấm.** Nếu không bấm `ÁP DỤNG` / `HOÀN TÁC` thì bản này nghe y như 1.7.0.
+
+**Thử thế nào** (cần khoá API của bạn đã lưu và đã bật đồng ý ở `CÀI AI`; Geek mode; để ở **AUTO**):
+1. Đặt công tắc AI ở `GỢI Ý`. Khi có sự kiện (một tần số bị đặt notch lần thứ 3 trong 10 phút, hoặc một notch chạm trần
+   30 s) AI sẽ đưa ra đề xuất; hoặc bấm `PHÂN TÍCH` rồi chờ. Dưới `COPILOT` hiện mục `ĐỀ XUẤT`.
+2. Dòng nào có nút `ÁP DỤNG` sáng thì áp dụng được; nút mờ kèm một câu nói vì sao (bình thường, đừng lo).
+3. Bấm `ÁP DỤNG` ở một đề xuất **đào sâu**: notch đó sâu thêm **đúng một bậc** (tối đa 6 dB, ví dụ −12 → −18 dB) trong
+   khoảng 10 ms, cột `BY` đổi thành `D>A`, một dòng mới hiện ở mục `ĐÃ ÁP DỤNG`.
+4. Bấm `HOÀN TÁC` ở dòng đó: notch về đúng độ sâu cũ, cột `BY` thành `D>H`. `HOÀN TÁC HẾT AI` hoàn tác tất cả.
+5. `Giữ` không đổi âm lượng (chỉ kéo dài thời gian notch sống). `Nhả` trả độ sâu: **10 s đầu sau cú bấm không có gì đổi**, rồi **một bậc mỗi 10 s** (từ −12 xoá sau 20 s, từ −24 sau 40 s) —
+   chỉ thử khi slot không có nguy cơ hú, ở âm lượng thấp trước. Không đào sâu / giữ trên notch đang nhả; không hoàn tác khi đang đo
+   soundcheck; mục cũ chờ mục mới hơn của cùng notch.
+
+**Hãy báo cho chúng tôi:** (a) có lần nào bấm `ÁP DỤNG` mà notch đổi **khác** đề xuất không; (b) có tiếng "cạch" khi áp dụng
+hoặc hoàn tác không; (c) câu giải thích của nút mờ có sai tình huống không; (d) ở cửa sổ thấp nhất bảng `COPILOT` bị ẩn
+(đã vậy từ trước) — bạn có cần nó nhỏ hơn thay vì ẩn không; (e) bất kỳ lúc nào AI "đề xuất" mà bạn thấy nguy hiểm.
+
+**Nói thẳng:** các nhà phát triển **chưa từng chạy một lượt gọi nhà cung cấp AI thật nào** — mọi kiểm thử dùng máy chủ giả.
+Bạn có thể là người đầu tiên thấy một đề xuất thật. Chưa nghe thử trên PA thật. `TỰ LÁI` (AI tự áp dụng) vẫn khoá.
+
 ## Bản 1.7.0 — lane C2 (mạng nơ-ron làm sâu độ sâu khởi điểm): đã đóng gói, VẪN KHOÁ
 
 **Âm thanh không đổi gì.** Bản 1.7.0 chạy y như 1.6.0 ở mọi nấc của công tắc AI: mạng nơ-ron đi kèm là model
@@ -44,7 +71,7 @@ Bản 1.2.0 (đã đóng gói 2026-09-07 21:46, gate 547/547, 26 848 726 byte /
 25,6 MB) SHA-256
 `F701FFFCF563835EE9BE7D6ECAB623AC46EA0597ADC02B17ACFB3A00389C83F3`
 
-Thư mục này hiện giữ **mọi bản từ 1.1.3 đến 1.6.0** (đóng gói không dọn bản cũ) —
+Thư mục này hiện giữ **mọi bản từ 1.1.3 đến 1.7.0** (đóng gói không dọn bản cũ) —
 cài bản số cao nhất trừ khi được nhờ test bản cũ.
 
 > **1.6.0: 0 dB ở mọi ngõ ra, ở mọi nấc của công tắc mới.** Bảng `COPILOT` có công tắc `TẮT` / `BÓNG` / `GỢI Ý`

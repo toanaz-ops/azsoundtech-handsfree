@@ -1041,8 +1041,34 @@ Hạn giờ, một chỗ định nghĩa: mỗi request HTTP 30 s (`--timeout=30`
 công cụ tối đa 6 lượt; hết hạn thì tiến trình phụ trả các lệnh đã ghi được, không có lệnh nào thì báo lỗi),
 app kill tiến trình ở 105 s (`kWatchdogMs`, `static_assert` ≥ hạn + 10 s).
 
-**Ở pha L3a, đề xuất chỉ được hiển thị và bỏ.** Việc áp dụng (L3b: người bấm; L3c: AI tự làm) cần các entry
-point mới trong `NotchController` và sổ hoàn tác, chưa có trong bản này.
+**Áp dụng và hoàn tác (lane L3b — mức ra đổi chỉ khi người bấm).** Đường duy nhất AI chạm vào notch là
+`AiSupervisor::applyShownProposal(id, HumanClick)` → `AiApplyLedger::apply` → ba cổng của `NotchController`
+(`retuneNotch`, `holdNotch`, `requestRelease`), có một test cấu trúc đếm số file gọi chúng. Trước đó
+`validateApply` chạy lại bộ kiểm *hiện* (`validateProposal`) trên trạng thái **đọc lại ngay lúc bấm**, cộng các từ chối
+thuần chính sách: đề xuất cũ (`epoch` lệch: restart thiết bị, nạp preset, CLEAR ALL, đổi mode engine, đổi nấc AI,
+rút đồng ý), engine không ở AUTO, lane M đang đo, nấc AI dưới `GỢI Ý`, nhả khi nguy cơ hú còn (điểm ≥ 0,55 ×
+`kConfirmScore` = 0,385, hoặc mức giữ 750 ms không thấp), đang có nhả / hold, lần nhả trước < 120 s, lần nhả thứ 3 của cùng
+một lượt, đào sâu / hold trên notch đang nhả (`notch_releasing`), hold lần hai (`hold_already_active`). Controller kiểm lại lần nữa dưới khoá mô hình. Mức đổi: **đào sâu** ≤ 6 dB (đúng bậc kế tiếp, trong trần,
+dốc 10 ms giữ trạng thái bộ lọc, không đổi Q); **hold** 0 dB (30–600 s đồng hồ yên lặng đứng yên); **nhả** bậc đầu
+**10 s sau cú bấm** (đồng hồ yên lặng được ĐẶT, không cộng dồn, nên một cú bấm ngay sau bậc của thang thường vẫn chờ đủ 10 s),
+rồi một bậc mỗi 10 s (−12 xoá sau 20 s, −24 xoá sau 40 s), không bao giờ vượt độ sâu notch đó đang có. **Hoàn tác** chỉ trả về
+độ sâu < 0 dB và nông hơn tối đa một bậc; hoàn tác nhả đào lại tối đa MỘT bậc mỗi lần bấm; mục cũ bị chặn khi còn mục đào sâu
+mới hơn trên cùng notch (`HOÀN TÁC HẾT AI` đi ngược chuỗi nên vẫn chạy); từ chối khi lane M đang đo / engine ở SOUNDCHECK (BYPASS
+thì được — tap vẫn nuôi detector và có người ngồi bàn); lane M bắt đầu đo gọi `invalidate()` (huỷ nhả đang leo). `LLM` vẫn bị trần `kLlmAiCeiling = Suggest`
+chặn tự áp dụng (`ModeBelowAct`) tới lane L3c.
+
+**Giao diện (không có logic mới về âm thanh).** `AiSupervisor::applyVerdicts()` (chỉ đọc thật sự: kiểm trên trạng thái tick giám sát gần nhất đã chụp, KHÔNG gọi `readState()` —
+vì `MainComponent::readAiState` đổi `aiRiskHold_`) trả cho mỗi đề xuất "áp dụng được không / vì sao không"; `ÁP DỤNG`
+sáng theo nó và câu từ chối là **một câu cố định cho mỗi giá trị** của `AiRefusal` (và của trạng thái controller,
+`AiApplyStatus`) — vòng test đi qua mọi enumerator. Nút hành động trên **id** (không phải số thứ tự dòng); dòng đã biến
+mất giữa lúc vẽ và lúc bấm thì lặng im. Đề xuất và sổ chung một vùng danh sách (công tắc hàng tiêu đề) vì phần
+danh sách của bảng chỉ cao 68 px ở 1440×920; công tắc theo danh sách còn dòng, người dùng chọn sổ thì giữ cho tới khi
+một danh sách rỗng. Chip D7 ("đã hoàn tác, bin còn rung") là một câu thay dòng trạng thái 8 giây; `HOÀN TÁC HẾT AI` chỉ
+báo số mục đã hoàn tác. Sổ chỉ đổi trạng thái khi `AiApplyLedger::refresh()` (mỗi tick giám sát) thấy notch đã dời:
+`HOÀN TÁC` trên một dòng `đã bị thay` biến mất cùng nhịp.
+
+**Đánh dấu.** Notch đã đổi qua `ÁP DỤNG`: `placedBy` giữ nguyên, `lastChangedBy = Llm` → cột `BY` `D>A`, chữ `A` + ô vuông
+trên biểu đồ; sau hoàn tác `lastChangedBy = Human` → `D>H`, mất ô vuông.
 
 ## 8. Trạng thái & kiểm chứng (07/09/2026, v1.2.0 — đã hiện thực, qua gate ctest 547/547, đã đóng gói alpha)
 

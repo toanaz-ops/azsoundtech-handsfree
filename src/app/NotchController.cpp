@@ -497,6 +497,12 @@ bool NotchController::setNotchImpl (int channel, int index, double frequency, do
         n.nid              = nextNid_++;
         if (nextNid_ == 0)
             nextNid_ = 1;   // 0 means "no notch"
+        // Lane L3b (B-2 again): a reused slot must not inherit an AI hold or a
+        // running supervisor release from the notch that stood there before.
+        n.aiHoldUntilLiveMs = 0.0;
+        n.supervisorRelease = false;
+        n.releaseAuthor     = Author::Llm;
+        n.revision          = 0;
         outbox_.push_back (cmd);
 
         NotchEvent ev = scored != nullptr ? *scored : NotchEvent {};
@@ -529,6 +535,8 @@ void NotchController::pushClearLocked (int channel, int index, ClearReason reaso
     if (! n.active)
         return;
     n.active = false;
+    n.aiHoldUntilLiveMs = 0.0;   // lane L3b: nothing of an AI hold or release outlives the notch
+    n.supervisorRelease = false;
     outbox_.push_back ({ NotchCommandType::Clear,
                          (std::uint8_t) channel, (std::uint8_t) index,
                          0.0f, 0.0f, 0.0f, slotId_ });
@@ -601,6 +609,7 @@ bool NotchController::pushRetuneLocked (int channel, int index, double newDepthD
     n.depthDB          = newDepthDb;
     n.stageChangedAtMs = liveMs_;
     n.lastChangedBy    = author;   // L3a attribution; nid and placedBy stay
+    ++n.revision;                  // L3b: an AI undo is valid only against the revision it recorded
     return true;
 }
 
@@ -774,6 +783,402 @@ void NotchController::clearAll (ClearReason reason)
     clearRoomMemoryLocked();
 }
 
+// === Lane L3b: AI apply entry points (spec 5.1, 5.4). See the header. ========
+
+const char* NotchController::aiApplyStatusName (AiApplyStatus s) noexcept
+{
+    switch (s)
+    {
+        case AiApplyStatus::Ok:                return "ok";
+        case AiApplyStatus::NotFound:          return "not_found";
+        case AiApplyStatus::FrequencyMismatch: return "frequency_mismatch";
+        case AiApplyStatus::NotDetectorOrigin: return "not_detector_origin";
+        case AiApplyStatus::InvalidArgument:   return "invalid_argument";
+        case AiApplyStatus::NotDeeper:         return "not_deeper";
+        case AiApplyStatus::BeyondCeiling:     return "beyond_ceiling";
+        case AiApplyStatus::MoreThanOneRung:   return "more_than_one_rung";
+        case AiApplyStatus::RingRiskNotLow:    return "ring_risk_not_low";
+        case AiApplyStatus::ReleaseRunning:    return "release_running";
+        case AiApplyStatus::HoldActive:        return "hold_active";
+        case AiApplyStatus::NotReleasing:      return "not_releasing";
+        case AiApplyStatus::StateChanged:      return "state_changed";
+        case AiApplyStatus::Rejected:          return "rejected";
+        case AiApplyStatus::NotchReleasing:    return "notch_releasing";
+        case AiApplyStatus::HoldAlreadyActive: return "hold_already_active";
+    }
+    return "rejected";
+}
+
+namespace
+{
+// Float depths travel as JSON doubles and are stored as floats; the same slack
+// the validator uses (AiAction.cpp kDepthEpsilonDb).
+constexpr double kAiDepthEpsilonDb = 1.0e-3;
+}
+
+NotchController::ModelNotch* NotchController::findNotchByNidLocked (std::uint32_t nid, AiApplyResult& r)
+{
+    if (nid != 0)
+        for (int c = 0; c < kChannels; ++c)
+            for (int i = 0; i < kSlots; ++i)
+            {
+                auto& n = model_[slotOf (c, i)];
+                if (n.active && n.nid == nid)
+                {
+                    r.lane = c; r.index = i;
+                    return &n;
+                }
+            }
+    r.status = AiApplyStatus::NotFound;
+    return nullptr;
+}
+
+NotchController::ModelNotch* NotchController::findAiTargetLocked (std::uint32_t nid, double expectHz,
+                                                                  AiApplyResult& r)
+{
+    auto* n = findNotchByNidLocked (nid, r);
+    if (n == nullptr)
+        return nullptr;
+    // Written so that a NaN on either side refuses.
+    const double sr = lanes_[0].detector.getSampleRate();
+    const double binHz = sr / (double) (2 * (Detector::kNumBins - 1));
+    if (! (binHz > 0.0 && std::isfinite (expectHz) && std::fabs (n->frequency - expectHz) <= binHz))
+    {
+        r.status = AiApplyStatus::FrequencyMismatch;
+        return nullptr;
+    }
+    if (n->origin != Origin::Detector)
+    {
+        r.status = AiApplyStatus::NotDetectorOrigin;
+        return nullptr;
+    }
+    return n;
+}
+
+// valid + score of the slot's ring risk. The PUBLISHED frame (or the test seam),
+// not frameMaxScore_ (detector-thread only). Its own scope: snapshotMutex_ is
+// never taken while modelMutex_ is held (M-5).
+static void readPublishedRingRisk (const std::optional<std::pair<bool, float>>& overrideForTest,
+                                   bool ringRiskValid, float ringRiskScore, bool& valid, float& score)
+{
+    if (overrideForTest.has_value())
+    {
+        valid = overrideForTest->first;
+        score = overrideForTest->second;
+        return;
+    }
+    valid = ringRiskValid;
+    score = ringRiskScore;
+}
+
+bool NotchController::isRingRiskRaised() const
+{
+    bool valid = false;
+    float score = 0.0f;
+    {
+        const std::lock_guard<std::mutex> lock (snapshotMutex_);
+        readPublishedRingRisk (ringRiskOverrideForTest_, latest_.ringRiskValid,
+                               latest_.ringRiskScore, valid, score);
+    }
+    // BOTH sides are 0..1 PRODUCTS (CandidateScorer score vs kConfirmScore), not
+    // peakiness: the freeze level is kRiskFreezeFraction x kConfirmScore = 0.385.
+    return valid && score >= kRiskFreezeFraction * CandidateScorer::kConfirmScore;
+}
+
+NotchController::AiApplyResult NotchController::retuneNotch (std::uint32_t nid, double expectHz,
+                                                             double targetDb, Author author)
+{
+    AiApplyResult r;
+    if (! std::isfinite (expectHz) || ! std::isfinite (targetDb))
+    {
+        r.status = AiApplyStatus::InvalidArgument;
+        return r;
+    }
+    const std::lock_guard<std::mutex> lock (modelMutex_);
+    auto* n = findAiTargetLocked (nid, expectHz, r);
+    if (n == nullptr)
+        return r;
+    if (n->supervisorRelease)
+    {
+        r.status = AiApplyStatus::NotchReleasing;   // the ladder would take the rung back ~10 s later
+        return r;
+    }
+
+    const double depth   = n->depthDB;
+    const double ceiling = ceilingDbFor (*n);
+    if (! std::isfinite (ceiling))
+    {
+        r.status = AiApplyStatus::InvalidArgument;
+        return r;
+    }
+    if (! (targetDb < depth - kAiDepthEpsilonDb))
+    {
+        r.status = AiApplyStatus::NotDeeper;
+        return r;
+    }
+    if (targetDb < ceiling - kAiDepthEpsilonDb)
+    {
+        r.status = AiApplyStatus::BeyondCeiling;
+        return r;
+    }
+    // The only legal target is the ladder's own next rung (the ceiling when it
+    // comes first). `next` is computed here, from the live depth and ceiling, and
+    // IS what is sent -- the caller's float is only compared against it.
+    const double next = nextDeeperRungDb (depth, ceiling);
+    if (! (next < depth - kAiDepthEpsilonDb) || next < ceiling - kAiDepthEpsilonDb
+        || std::fabs (targetDb - next) > kAiDepthEpsilonDb)
+    {
+        r.status = AiApplyStatus::MoreThanOneRung;
+        return r;
+    }
+
+    r.fromDb = depth;
+    r.priorDeepestDb = n->deepestDb;
+    r.priorReleasedSteps = n->releasedSteps;
+    if (! pushRetuneLocked (r.lane, r.index, next, RetuneReason::Deepen, author))
+    {
+        r.status = AiApplyStatus::Rejected;
+        return r;
+    }
+    // stageChangedAtMs (the deepen gate) is stamped inside pushRetuneLocked. The
+    // rest is what every other depth-change site does: the memory follows the
+    // depth, and the quiet clock restarts.
+    n->deepestDb = std::min (n->deepestDb, next);
+    n->quietMs   = 0.0;
+    r.toDb = next;
+    r.revision = n->revision;
+    r.status = AiApplyStatus::Ok;
+    return r;
+}
+
+NotchController::AiApplyResult NotchController::holdNotch (std::uint32_t nid, double expectHz,
+                                                           int holdSeconds, Author /*author*/)
+{
+    AiApplyResult r;
+    if (! std::isfinite (expectHz) || holdSeconds < 30 || holdSeconds > 600)
+    {
+        r.status = AiApplyStatus::InvalidArgument;
+        return r;
+    }
+    const std::lock_guard<std::mutex> lock (modelMutex_);
+    auto* n = findAiTargetLocked (nid, expectHz, r);
+    if (n == nullptr)
+        return r;
+    if (n->supervisorRelease)
+    {
+        r.status = AiApplyStatus::NotchReleasing;   // a hold and a release would contradict each other
+        return r;
+    }
+    if (n->aiHoldUntilLiveMs > liveMs_)
+    {
+        // A second hold would silently replace the first, and an undo of the older entry would then cancel the newer.
+        r.status = AiApplyStatus::HoldAlreadyActive;
+        return r;
+    }
+    // Nothing is sent and no depth moves: 0 dB at apply time. The hold is read by
+    // exactly one line of the release ladder (the quiet-clock accumulation).
+    n->aiHoldUntilLiveMs = liveMs_ + (double) holdSeconds * 1000.0;
+    r.fromDb = r.toDb = n->depthDB;
+    r.revision = n->revision;
+    r.status = AiApplyStatus::Ok;
+    return r;
+}
+
+NotchController::AiApplyResult NotchController::requestRelease (std::uint32_t nid, double expectHz,
+                                                                Author author)
+{
+    AiApplyResult r;
+    if (! std::isfinite (expectHz))
+    {
+        r.status = AiApplyStatus::InvalidArgument;
+        return r;
+    }
+    // A release beside a ringing (or not yet scored) slot is refused: unknown is
+    // not low. Read BEFORE the model lock, in its own scope.
+    {
+        bool valid = false;
+        float score = 0.0f;
+        {
+            const std::lock_guard<std::mutex> lock (snapshotMutex_);
+            readPublishedRingRisk (ringRiskOverrideForTest_, latest_.ringRiskValid,
+                                   latest_.ringRiskScore, valid, score);
+        }
+        if (! valid || score >= kRiskFreezeFraction * CandidateScorer::kConfirmScore)
+        {
+            r.status = AiApplyStatus::RingRiskNotLow;
+            return r;
+        }
+    }
+    const std::lock_guard<std::mutex> lock (modelMutex_);
+    auto* n = findAiTargetLocked (nid, expectHz, r);
+    if (n == nullptr)
+        return r;
+    for (const auto& other : model_)
+        if (other.active && other.supervisorRelease)
+        {
+            r.status = AiApplyStatus::ReleaseRunning;   // one supervisor release per slot
+            return r;
+        }
+    if (n->aiHoldUntilLiveMs > liveMs_)
+    {
+        r.status = AiApplyStatus::HoldActive;
+        return r;
+    }
+
+    // Arm the EXISTING ladder, uniformly: NO shallower step for a full kReleaseStepMs after the click
+    // (the quiet clock is SET to one step short of what the next rung needs, never to what it needs, and
+    // never kept at a larger banked value), then one rung per kReleaseStepMs. Banking the full amount
+    // let a click that landed just after an ordinary ladder step produce a second rung ~100 ms later,
+    // and made a notch on the shallowest rung clear on the very next tick.
+    const double needed = (n->releasedSteps == 0) ? kReleaseFirstMs : kReleaseStepMs;
+    n->quietMs = needed - kReleaseStepMs;
+    n->supervisorRelease = true;
+    n->releaseAuthor = author;
+    r.fromDb = r.toDb = n->depthDB;
+    r.priorDeepestDb = n->deepestDb;
+    r.priorReleasedSteps = n->releasedSteps;
+    r.revision = n->revision;
+    r.status = AiApplyStatus::Ok;
+    return r;
+}
+
+NotchController::AiApplyResult NotchController::undoRetune (std::uint32_t nid, double expectDepthDb,
+                                                            std::uint32_t expectRevision, double restoreDb,
+                                                            double restoreDeepestDb, Author author)
+{
+    AiApplyResult r;
+    if (! std::isfinite (expectDepthDb) || ! std::isfinite (restoreDb) || ! std::isfinite (restoreDeepestDb))
+    {
+        r.status = AiApplyStatus::InvalidArgument;
+        return r;
+    }
+    const std::lock_guard<std::mutex> lock (modelMutex_);
+    auto* n = findNotchByNidLocked (nid, r);
+    if (n == nullptr)
+        return r;
+    // Still exactly the state the AI left: same revision AND same depth.
+    if (n->revision != expectRevision || std::fabs (n->depthDB - expectDepthDb) > kAiDepthEpsilonDb)
+    {
+        r.status = AiApplyStatus::StateChanged;
+        return r;
+    }
+    // An undo only ever gives depth BACK, by at most one rung, and never all the way to 0 dB:
+    // restoreDb is the depth the notch had BEFORE the AI deepened it (a rung, < 0 dB).
+    if (! (restoreDb > n->depthDB + kAiDepthEpsilonDb)
+        || ! (restoreDb < 0.0)
+        || restoreDb > nextShallowerRungDb (n->depthDB) + kAiDepthEpsilonDb)
+    {
+        r.status = AiApplyStatus::StateChanged;
+        return r;
+    }
+    r.fromDb = n->depthDB;
+    r.priorDeepestDb = n->deepestDb;
+    if (! pushRetuneLocked (r.lane, r.index, restoreDb, RetuneReason::Undo, author))
+    {
+        r.status = AiApplyStatus::Rejected;
+        return r;
+    }
+    n->deepestDb = restoreDeepestDb;   // otherwise the undone depth returns through reclamp / room memory
+    n->quietMs   = 0.0;
+    r.toDb = restoreDb;
+    r.revision = n->revision;
+    r.status = AiApplyStatus::Ok;
+    return r;
+}
+
+NotchController::AiApplyResult NotchController::cancelHold (std::uint32_t nid)
+{
+    AiApplyResult r;
+    const std::lock_guard<std::mutex> lock (modelMutex_);
+    auto* n = findNotchByNidLocked (nid, r);
+    if (n == nullptr)
+        return r;
+    if (! (n->aiHoldUntilLiveMs > liveMs_))
+    {
+        r.status = AiApplyStatus::StateChanged;   // already over
+        return r;
+    }
+    n->aiHoldUntilLiveMs = 0.0;
+    r.fromDb = r.toDb = n->depthDB;
+    r.status = AiApplyStatus::Ok;
+    return r;
+}
+
+NotchController::AiApplyResult NotchController::cancelRelease (std::uint32_t nid, double restoreDb, Author author)
+{
+    AiApplyResult r;
+    const std::lock_guard<std::mutex> lock (modelMutex_);
+    auto* n = findNotchByNidLocked (nid, r);
+    if (n == nullptr)
+        return r;
+    if (! n->supervisorRelease)
+    {
+        r.status = AiApplyStatus::NotReleasing;
+        return r;
+    }
+    r.fromDb = n->depthDB;
+    n->supervisorRelease = false;
+    n->quietMs = 0.0;
+    if (std::isfinite (restoreDb))
+    {
+        // Back toward the depth it had at the click -- but ONE rung at a time (never a multi-rung jump),
+        // never past the LIVE ceiling (the slider may have come up since; same max() as the reclamp site)
+        // and only if that is deeper than where the ladder left it.
+        const double ceiling = ceilingDbFor (*n);
+        if (std::isfinite (ceiling))
+        {
+            const double oneRung = nextDeeperRungDb (n->depthDB, ceiling);
+            const double target = std::max (std::max (restoreDb, oneRung), ceiling);
+            if (target < n->depthDB - kAiDepthEpsilonDb
+                && pushRetuneLocked (r.lane, r.index, target, RetuneReason::Undo, author))
+            {
+                // The rung given back is no longer "released". deepestDb is untouched by a release.
+                n->releasedSteps = std::max (0, n->releasedSteps - 1);
+            }
+        }
+    }
+    r.toDb = n->depthDB;
+    r.revision = n->revision;
+    r.status = AiApplyStatus::Ok;
+    return r;
+}
+
+NotchController::AiNotchProbe NotchController::probeNotchByNid (std::uint32_t nid) const
+{
+    AiNotchProbe out;
+    if (nid == 0)
+        return out;
+    const std::lock_guard<std::mutex> lock (modelMutex_);
+    for (const auto& n : model_)
+        if (n.active && n.nid == nid)
+        {
+            out.found = true;
+            out.depthDb = n.depthDB; out.deepestDb = n.deepestDb; out.revision = n.revision;
+            out.held = n.aiHoldUntilLiveMs > liveMs_;
+            out.supervisorRelease = n.supervisorRelease;
+            break;
+        }
+    return out;
+}
+
+bool NotchController::supervisorReleaseForTest (int channel, int index) const
+{
+    const std::lock_guard<std::mutex> lock (modelMutex_);
+    return model_[slotOf (std::clamp (channel, 0, kChannels - 1), std::clamp (index, 0, kSlots - 1))].supervisorRelease;
+}
+
+double NotchController::aiHoldUntilLiveMsForTest (int channel, int index) const
+{
+    const std::lock_guard<std::mutex> lock (modelMutex_);
+    return model_[slotOf (std::clamp (channel, 0, kChannels - 1), std::clamp (index, 0, kSlots - 1))].aiHoldUntilLiveMs;
+}
+
+std::uint32_t NotchController::revisionForTest (int channel, int index) const
+{
+    const std::lock_guard<std::mutex> lock (modelMutex_);
+    return model_[slotOf (std::clamp (channel, 0, kChannels - 1), std::clamp (index, 0, kSlots - 1))].revision;
+}
+
 int NotchController::adoptPreset (const std::vector<PresetNotch>& notches, int* skippedOut)
 {
     int adopted = 0, skipped = 0, clamped = 0;
@@ -872,7 +1277,9 @@ void NotchController::runOnce()
                                                 (float) n.depthDB, (float) n.deepestDb,
                                                 n.origin,
                                                 (std::uint8_t) c, (std::uint8_t) i,
-                                                n.placedBy, n.lastChangedBy, n.nid };
+                                                n.placedBy, n.lastChangedBy, n.nid,
+                                                n.aiHoldUntilLiveMs > liveMs_,
+                                                n.supervisorRelease };
                 }
         }
 
@@ -1101,7 +1508,20 @@ void NotchController::runOnce()
                 }
 
                 // --- steps 2-4: the quiet clock and the ladder -------------
-                if (! frozen)
+                // Lane L3b: a ringing slot (the same freeze level) CANCELS a
+                // running supervisor release. Only the flag goes: the depth work
+                // is lane G's reclamp, and the ordinary ladder resumes from a
+                // restarted quiet clock.
+                if (frozen && n.supervisorRelease)
+                {
+                    n.supervisorRelease = false;
+                    n.quietMs = 0.0;
+                }
+                // Lane L3b: an AI hold freezes the quiet clock and NOTHING else.
+                // Detection, deepening, reclamp, the ceiling clamp above and the
+                // ring-risk freeze are all untouched.
+                const bool aiHeld = n.aiHoldUntilLiveMs > liveMs_;
+                if (! frozen && ! aiHeld)
                     n.quietMs += dt;
 
                 const double needed = (n.releasedSteps == 0) ? kReleaseFirstMs
@@ -1116,7 +1536,8 @@ void NotchController::runOnce()
                     // stands, so an odd Preset/Manual depth resolves to the
                     // nearest rung above it and nothing is skipped.
                     const double next = nextShallowerRungDb (n.depthDB);
-                    if (pushRetuneLocked (c, i, next, RetuneReason::Release, Author::Detector))
+                    if (pushRetuneLocked (c, i, next, RetuneReason::Release,
+                                          n.supervisorRelease ? n.releaseAuthor : Author::Detector))
                     {
                         ++n.releasedSteps;
                         n.quietMs = 0.0;   // stageChangedAtMs: see pushRetuneLocked
@@ -1136,9 +1557,21 @@ void NotchController::runOnce()
                     // re-place it deep on the operator's next howl.
                     // placedBy == Network is attribution carried into the entry (a
                     // notch the network deepened remembers that it did), not policy.
-                    rememberReleaseLocked (c, n.frequency, n.deepestDb, effectiveLinked(),
-                                           n.placedBy == Author::Network);
-                    pushClearLocked (c, i, ClearReason::AutoRelease, Author::Detector);
+                    //
+                    // Lane L3b: a SUPERVISOR release (a human applied an AI
+                    // `propose_release`) is the AI judging the notch not worth
+                    // keeping: it clears with its own reason and writes NO room
+                    // memory, so the next howl at this bin starts from scratch.
+                    if (n.supervisorRelease)
+                    {
+                        pushClearLocked (c, i, ClearReason::SupervisorRelease, n.releaseAuthor);
+                    }
+                    else
+                    {
+                        rememberReleaseLocked (c, n.frequency, n.deepestDb, effectiveLinked(),
+                                               n.placedBy == Author::Network);
+                        pushClearLocked (c, i, ClearReason::AutoRelease, Author::Detector);
+                    }
                 }
             }
     }
@@ -1709,6 +2142,10 @@ void NotchController::processSpectrumForDetection (int lane, const Detector::Spe
                     // Lane G: the bin is loud again, so the release clock's
                     // banked quiet time is spent, not merely paused.
                     n.quietMs        = 0.0;
+                    // Lane L3b: and a bin that is loud again is not "judged false":
+                    // a running supervisor release is cancelled (the flag only;
+                    // the reclamp below does the depth work).
+                    n.supervisorRelease = false;
 
                     if (n.releasedSteps > 0)
                     {
