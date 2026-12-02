@@ -959,9 +959,12 @@ Chứng minh bằng test (`NetworkAct.*`): mạng ép ra "không hú" thì lện
 "hú" bật quyền thì sau **mỗi block** tập (làn, index, Hz) đang sống y hệt, không notch nào nông hơn, có ít nhất một
 block sâu hơn; trần −6 → không đổi và không ghi công cho mạng, trần −10 → dừng ở −10, không −12; Soundcheck không bị
 đụng; boost chỉ thêm đúng một bậc nhả (~10 s); model nhúng không bao giờ bật được ở mọi chế độ AI. Phạm vi: vòng hở
-(tín hiệu bơm vào), vòng kín thuộc về buổi nghe alpha. **Biết rõ, chưa xử lý:** trí nhớ phòng ghi độ sâu sâu nhất
+(tín hiệu bơm vào), vòng kín thuộc về buổi nghe alpha. **Biết rõ:** trí nhớ phòng ghi độ sâu sâu nhất
 của notch lúc nhả, nên một notch được boost lên −12 rồi tự nhả sẽ khiến một lần hú lại ở đúng bin đó trong 5 phút
-bắt đầu ở −12 kể cả khi mạng đã tắt. Chỉ làm sâu thêm, trong trần; ghi ở D15. K2 (xác nhận sớm một block) **không
+bắt đầu ở −12 kể cả khi mạng đã tắt. Độ sâu đó không đổi (chỉ làm sâu thêm, trong trần), nhưng **ghi công** đã sửa: mục
+trí nhớ mang cờ `networkBoosted` (đặt khi notch nhả do mạng đào sâu, đi theo độ sâu thắng ở lần gộp), và lần đặt lại
+sâu hơn nhờ mục đó được ghi `author: network` + `nn_assist: "memory"` thay vì `detector` trơn, để `logstats` / `copilot`
+/ `dataset` không đọc độ sâu của mạng như bằng chứng của detector; ghi ở D15 mục 9. K2 (xác nhận sớm một block) **không
 làm** — lợi ≤ ~21 ms và có thể sinh notch detector không đặt.
 
 ### 7.2 Log schema 4, tác giả notch và AI giám sát (lane L3a — 0 dB)
@@ -988,7 +991,8 @@ và `NotchCommand` xuống audio thread không đổi. Quy tắc gán: detector 
 
 `tools/logstats.py`, các luật của `copilot.py` và `tools/nn/dataset.py` chỉ tính thứ detector tự làm: dòng có
 `author` khác `detector` bị loại khỏi các luật đếm notch và khỏi tập huấn luyện (đếm riêng). **Ngoại lệ (C2, D8):**
-một `notch_set` có `author: "network"` kèm `nn_assist: "depth"` vẫn là notch detector chọn (mạng chỉ làm sâu bậc đầu):
+một `notch_set` có `author: "network"` kèm `nn_assist: "depth"` (hoặc `"memory"`: độ sâu khởi điểm lấy từ trí nhớ phòng mà một
+notch do mạng đào sâu đã để lại) vẫn là notch detector chọn (mạng chỉ làm sâu bậc đầu):
 nó vẫn thành một hàng huấn luyện gắn `"nn_assist": true` (manifest đếm riêng `nn_assist_rows`), vẫn tính là notch
 của detector trong `copilot.py`, nhưng độ sâu khởi điểm của nó không được coi là bằng chứng "chạm trần" — chỉ độ sâu
 detector tự đào sau đó mới tính. Log schema 1–3 đọc y như trước.

@@ -14,7 +14,8 @@
 > Chưa nghe thử trên PA thật với một model thật (chưa có model). Đã chứng minh vòng hở bằng test: tập notch đang sống
 > y hệt sau từng block, không notch nào nông hơn, có block sâu hơn. Biết rõ: trí nhớ phòng ghi độ sâu của notch lúc
 > nhả, nên một notch đã được boost rồi nhả có thể khiến một lần hú lại ở cùng bin trong 5 phút bắt đầu ở −12 dù mạng
-> đã tắt (chỉ sâu thêm, trong trần).
+> đã tắt (chỉ sâu thêm, trong trần; độ sâu không đổi). Lần đặt lại đó được ghi công cho mạng
+> (`author: network`, `nn_assist: "memory"`) chứ không phải detector.
 
 ## Gì đổi trong mã
 
@@ -25,7 +26,8 @@
 - `MainComponent::refreshNetworkActs()`: bật khi chế độ AI = TỰ LÁI **và** model có quyền assist **và** engine ở AUTO
   **và** lane M không đo; gọi lại mỗi lần đổi chế độ AI, mode engine, trạng thái lane M và mỗi tick.
 - Log: `session_start.nn_authority`; dòng `notch_set` của notch bị mạng đào sâu có `author: "network"` và
-  `nn_assist: "depth"`; cột `BY` hiện `N` (`N>D` sau khi detector đào thêm).
+  `nn_assist: "depth"` (hoặc `"memory"` khi độ sâu khởi điểm đến từ trí nhớ phòng do mạng đào sâu); cột `BY` hiện `N`
+  (`N>D` sau khi detector đào thêm).
 - Offline (`tools/nn/`): `gate.py --for assist`, `export_assist.py` (đường duy nhất ghi `authority: assist`),
   `check_embedded_models.py` đánh rớt model assist thiếu báo cáo khớp sha; `dataset.py` giữ hàng của notch bị mạng
   đào sâu, gắn `nn_assist` (D8).

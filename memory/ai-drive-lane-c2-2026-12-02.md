@@ -17,7 +17,11 @@ Cơ chế: `setNetworkActs` + bước 2b trong `placeConfirmed`, `authority`/`as
 - **`import copilot` trong test của `tools/`** trả về thư mục `tools/copilot` (namespace package) khi `tools/` đã nằm
   trên `sys.path`; nạp `copilot.py` bằng đường dẫn (`importlib.util.spec_from_file_location`).
 - **Trí nhớ phòng mang boost** (`rememberReleaseLocked` ghi `deepestDb`): một notch boost −12 rồi nhả để lại −12 trong
-  5 phút kể cả khi mạng tắt. Biết, chưa sửa (D15 mục 9); khi có model thật cần lưu độ sâu không-boost.
+  5 phút kể cả khi mạng tắt. Độ sâu giữ nguyên; GHI CÔNG đã sửa sau review (D15 mục 9): `MemoryEntry::networkBoosted`
+  → lần đặt lại sâu hơn nhờ mục đó ghi `nn_assist: "memory"`, `author: network`. Bài học: mọi đường mà quyết định của
+  mạng đi vào trạng thái dùng lại sau này (trí nhớ, preset, cache) phải mang nhãn nguồn, không thì công cụ ngoại tuyến
+  đọc nó như bằng chứng độc lập. Cũng: export_assist không được tin sha chép từ meta — phải so với sha file thật, và
+  ngưỡng chọn trên tập huấn luyện ghi vào báo cáo, không nhận từ tay người.
 - **`TỰ LÁI` vẫn khoá ở giao diện** ⇒ K1 không với tới được bằng tay cho tới L3c, dù model assist có mặt (D15 mục 6).
 - Bash tool của phiên có thể báo "unexpected EOF" với heredoc dài chứa dấu nháy: ghi mảnh vào file bằng công cụ Write rồi
   chạy script riêng.
