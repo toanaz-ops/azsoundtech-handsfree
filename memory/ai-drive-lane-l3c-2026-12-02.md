@@ -1,0 +1,15 @@
+# Lane L3c - LLM TỰ LÁI (02/12/2026): bài học không hiển nhiên
+
+- **Bộ đếm giới hạn phải sống ngoài sổ hoàn tác.** `entries_` bị cắt ở 64 mục; giới hạn cuộn 10 phút / 5 phút / cấm sau hoàn tác nằm trong các deque / map có dấu thời gian riêng
+  của `AiApplyLedger` (`autoApplied_`, `lastAutoDeepenMs_`, `offLimitsUntilMs_`, `autoUndoMs_`). Đếm từ `entries_` sẽ quên khi sổ cuộn.
+- **Cầu dao mang nguyên nhân.** `noteWorldEvent(AiDemotion)` thay cho `invalidate()` trơn ở mọi nơi "thế giới đổi"; kèm lưới theo trạng thái (engine khác AUTO / đang đo) ở `tick()` và đầu `onResult()`
+  cho đường không đi qua sự kiện. Hạ phải đổi `requested_` (không chỉ huỷ lượt), nếu không lượt kế bật lại Act.
+- **Công tắc dùng chung = cầu dao hạ cả mạng nơ-ron.** Test C2 "armed in Act + AUTO" phải tách thành một app mỗi điều kiện (BYPASS / SOUNDCHECK / đo), vì Act không vào lại được sau cầu dao.
+- **Test đồng hồ: nhảy đồng hồ SUPERVISOR, không nhảy đồng hồ sống của detector.** Nhảy cả hai ~121 s rồi bơm một lần làm thang yên lặng xoá notch −6 dB, `retuneNotch` trả `not_found`
+  (test đỏ lý do sai). `ActRig` chỉ cộng `jumpMs_` vào đồng hồ supervisor.
+- **Bất biến fuzz phải khớp những gì thang thường được làm:** "notch Manual luôn −12" sai vì thang nhả nó hợp lệ; khẳng định "không mục tự động nào trên 8 kHz" mới đúng điều cần.
+- **Tiêu chí "có khoá đã lưu" không đúng với `openai_compatible`** (chỉ cần URL): `copilotUsable()` là điều kiện chung của GỢI Ý và TỰ LÁI; ghi ở D19.4.
+- **Python validate_state chặt với khoá lạ**: thêm `limits` / khoá theo notch ở Act làm exe đóng băng cũ từ chối tệp và dính cầu dao 3 lượt hỏng; luôn dựng lại exe khi đổi tệp trạng thái.
+- **Bẫy công cụ:** Bash heredoc có `\\x` / `\n` trong chuỗi Python làm mất backslash (mojibake, "newline in string literal"); dùng Write cho file chứa backslash, hoặc `chr(92)`.
+  Heredoc dài có dấu nháy kiểu '...' lẫn trong văn bản tiếng Việt cũng làm bash báo "unexpected EOF": ghi file bằng Write.
+- Ảnh render (`console-ai-act*.png`) đọc được ở 1440 x 920: câu xác nhận nằm trong vùng giải thích, nhãn `AI` / `BẠN` là chữ. Chưa có lượt gọi nhà cung cấp thật nào.

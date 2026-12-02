@@ -341,6 +341,22 @@ mỗi cú bấm hiện thành một câu trên dòng trạng thái khoảng 8 gi
 `GỢI Ý` nhường chỗ cho danh sách (bảng này thấp: 190 px ở cửa sổ 1440×920). **Ở cửa sổ thấp nhất (1200×700) bảng
 `COPILOT` bị ẩn hẳn** — như trước lane L3b — nên không thấy và không áp dụng được đề xuất; kéo cao cửa sổ lên.
 
+**AI tự lái (lane L3c — CHƯA đóng gói).** Nấc `TỰ LÁI` của công tắc AI chỉ chọn được khi đã có khoá API đã lưu và đã bật đồng ý
+gửi dữ liệu (cùng điều kiện với `GỢI Ý`); thiếu thì nút mờ và một dòng cố định nói vì sao. **Mở app lại luôn về `GỢI Ý`**: `TỰ LÁI`
+không được lưu qua lần mở. Chuyển sang `TỰ LÁI` giữa buổi hỏi lại một lần ngay trong bảng (không phải hộp thoại của hệ điều hành,
+nút `XÁC NHẬN` / `HỦY`) bằng một câu cố định nói AI được làm gì. Khi `TỰ LÁI` đang chạy và ở AUTO, mỗi đề xuất AI mà bộ kiểm của app chấp
+nhận được áp dụng **ngay, không cần bấm**, qua đúng một cửa như cú bấm của người, và nằm trong sổ `ĐÃ ÁP DỤNG` với nhãn `AI` (cú bấm
+của bạn mang nhãn `BẠN`; nhãn là chữ, không phải màu), hoàn tác được. Mức ra: **đào sâu tối đa 6 dB (một bậc), dốc 10 ms, không vượt
+trần, không trên 0 dB, Q và tần số không đổi; giữ = 0 dB; nhả = bậc đầu sau 10 s rồi mỗi 10 s một bậc, huỷ nếu bin hay slot hú.**
+AI không bao giờ đặt notch mới, xoá thẳng, đổi Q, tăng mức, hay chạm notch không do detector đặt. Giới hạn cứng trong C++ (model cũng được
+báo trong tệp trạng thái, nhưng chỉ C++ chặn âm thanh): mỗi lượt <= 2 đào, <= 2 giữ, <= 2 nhả và <= 1 hành động mỗi notch; <= 6 hành
+động tự động trong 10 phút trên toàn app; <= 1 lần đào mỗi notch trong 5 phút; một mục `AI` bạn hoàn tác thì notch đó cấm AI 10 phút.
+Đề xuất không qua bộ kiểm không bị xếp hàng: nó hiện như một gợi ý bình thường kèm lý do từ chối. **Cầu dao** hạ công tắc về `GỢI Ý`
+cho đến khi mở app lại, với một câu cố định cho từng nguyên nhân: 3 lượt hỏng liên tiếp; 3 lần bạn hoàn tác mục `AI` trong 10 phút;
+BYPASS, SOUNDCHECK hoặc lane M đang đo (hoặc đổi chế độ máy); mất khoá hoặc tắt đồng ý; khởi động lại thiết bị, nạp preset, CLEAR ALL.
+Cầu dao dùng chung công tắc nên mạng nơ-ron (nếu có model đủ quyền) cũng mất `TỰ LÁI` cùng lúc; model đi kèm không có quyền đó nên không đổi.
+Ở chế độ `ĐƠN GIẢN` chỉ có một nhãn chỉ-đọc `AI TỰ LÁI` khi nó thật sự đang tự lái. **Chưa có lượt gọi nhà cung cấp thật nào được kiểm.**
+
 **`GỢI Ý` gọi AI khi nào.** Không theo đồng hồ mà theo sự kiện: một tần số vừa bị đặt notch lần thứ ba trong
 10 phút, một notch nằm ở trần độ sâu từ 30 giây, hoặc 10 phút đã trôi qua và bảng notch có thay đổi. Cách
 nhau ít nhất 2 phút (lượt đầu cũng chờ 2 phút sau khi mở app), **tối đa 12 lượt mỗi giờ và 40 lượt mỗi lần

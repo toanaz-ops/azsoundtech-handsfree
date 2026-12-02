@@ -1005,6 +1005,56 @@ int main (int argc, char** argv)
             return 1;
         app.setSize (width, height);
         app.resized();
+
+        //----------------------------------------------------------------
+        // LANE L3c: TU LAI. REAL: the confirm step (the panel's own inline control, clicked through its production
+        // handlers), the mode switch to Act, and one AUTONOMOUS apply through the same single door; the ledger
+        // therefore holds a BAN row (a human click above) and an AI row. STAGED: the credentials gate
+        // (setAiUsableForTest: no key is stored here) and the one proposal, which the production validator accepts.
+        {
+            app.setAiUsableForTest (true);   // "key stored + consent", the preconditions of the TU LAI segment
+            const auto clickSeg = [] (juce::Button& b) { b.setToggleState (true, juce::dontSendNotification); b.onClick(); };
+            auto& panel = app.getCopilotPanelForTest();
+            clickSeg (panel.getModeSwitchForTest().getSegmentForTest (3));
+            app.resized();
+            if (! panel.isActConfirmPendingForTest())
+            {
+                std::cerr << "snapshot: selecting TU LAI did not open the inline confirm" << std::endl;
+                return 1;
+            }
+            std::cout << "console-ai-act-confirm: the inline confirm step, one fixed sentence, XAC NHAN / HUY. Nothing applied yet."
+                      << std::endl;
+            if (! shoot (app, outDir.getChildFile ("console-ai-act-confirm.png"))
+                || ! shootCopilotZoom (app, outDir.getChildFile ("console-ai-act-confirm-zoom.png")))
+                return 1;
+
+            panel.getActConfirmButtonForTest().onClick();
+            if (app.aiMode() != AiMode::Act)
+            {
+                std::cerr << "snapshot: confirming did not switch to TU LAI" << std::endl;
+                return 1;
+            }
+            settle();
+
+            auto autoP = makeProposal (5, 1, 8, 5200.0, -12.0, Tool::Deepen, Reason::RecurringAtFrequency, 0);
+            autoP.generation = 2;
+            app.aiSupervisor().setAiProposalsForTest ({ autoP });
+            app.aiSupervisor().captureStateForTest();
+            const auto out = app.aiSupervisor().applyShownProposal (5, AiApplySource::Autonomous);
+            settle();
+            if (! out.applied)
+            {
+                std::cerr << "snapshot: the staged AUTONOMOUS apply was refused ("
+                          << (out.refusal ? aiRefusalName (*out.refusal) : "-") << ")" << std::endl;
+                return 1;
+            }
+            app.resized();
+            std::cout << "console-ai-act: mode TU LAI active; ledger = a BAN row (human click) and an AI row (autonomous apply, "
+                         "REAL, through the single door); the D>A mark on the deepened detector notch." << std::endl;
+            if (! shoot (app, outDir.getChildFile ("console-ai-act.png"))
+                || ! shootCopilotZoom (app, outDir.getChildFile ("console-ai-act-zoom.png")))
+                return 1;
+        }
     }
 
     return 0;

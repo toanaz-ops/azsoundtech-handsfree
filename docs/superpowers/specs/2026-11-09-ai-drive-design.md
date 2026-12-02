@@ -176,6 +176,18 @@ và `copilot.py` (chỉ đếm dòng `ai_decision`, không rẽ nhánh theo giá
 `notch_retune.reason` có thêm `undo`; `notch_clear.reason` có thêm `supervisor_release`. `author` của một đề xuất AI do người bấm
 là `llm` (D16 mục 2). Các công cụ Python đọc `reason` / `author` như chuỗi tự do nên không đổi.
 
+**L3c (trường thêm, schema vẫn 4):** `ai_decision.source == "autonomous"` khi chính supervisor áp qua cửa duy nhất
+(`applyShownProposal(id, Autonomous)`); `author` của notch_retune/notch_clear do nó gây ra vẫn là `llm`, nên một notch
+do detector đặt rồi AI đào sâu **vẫn là một dòng dữ liệu của detector** (D8; độ sâu detector không dời). Từ chối của luật
+giới hạn dùng `decision: "refused"` + `refusal` thuộc: `too_many_deepens_in_turn`, `too_many_holds_in_turn`,
+`notch_acted_this_turn`, `rolling_limit_reached`, `notch_deepen_too_soon`, `notch_off_limits`. Dòng `ai_mode` hạ cấp:
+`mode`/`effective_llm` = `suggest`, `from` = `act`, `to` = `suggest`, `cause` thuộc `consecutive_failures` /
+`human_undos` / `engine_or_measuring` / `credentials_lost` / `world_changed`, kèm `effective_network`. Tệp trạng thái gửi
+sidecar (schema 2, KHÔNG đổi số) chỉ ở chế độ Act mới có thêm `limits` (`max_deepens_per_turn`, `max_holds_per_turn`,
+`max_releases_per_turn`, `max_actions_per_notch_per_turn`, `max_applied_per_window`, `window_s`, `applied_in_window`,
+`deepen_gap_s`, `min_release_gap_s`, `undo_off_limits_s`) và mỗi notch có `deepen_locked_s` + `off_limits_s` (cùng có hoặc cùng
+không); ở Suggest tệp giống hệt L3b. Fixture dùng chung hai phía: `tests/fixtures/ai-state-schema2-act.json`.
+
 ## 8. Pha
 
 | Pha | Nội dung | Mức thay đổi dự kiến |
@@ -183,6 +195,8 @@ là `llm` (D16 mục 2). Các công cụ Python đọc `reason` / `author` như 
 | **L3a** | công tắc chế độ, `Author` + `nid`, đánh dấu, schema 4, `--supervise`, GỢI Ý chỉ xem (`ÁP DỤNG` tắt, chỉ `BỎ`) | **0 dB ở mọi ngõ ra** |
 | **L3b** | `retuneNotch` / `holdNotch` / `requestRelease`, bộ kiểm, người bấm `ÁP DỤNG`, sổ hoàn tác | chỉ khi người bấm: đào sâu ≤ 6 dB ở một tần số; nhả trả lại tối đa độ sâu notch: bậc đầu 10 s sau cú bấm, rồi một bậc mỗi 10 s (−12 xoá sau 20 s, −24 sau 40 s) |
 | **L3c** | LLM TỰ LÁI (tự áp dụng) | như L3b, không cần bấm; ≤ 12 lượt/giờ, một lần nhả mỗi slot |
+
+> L3c đã viết (02/12/2026, CHƯA merge / chưa đóng gói): bảng giới hạn và cầu dao ở D19 (`docs/superpowers/decisions/2026-11-09-ai-drive.md`); trường log ở §7.
 | **C2** | mạng nơ-ron TỰ LÁI (K1) — **khoá tới khi có model thật qua cổng assist** | sâu thêm ≤ 6 dB trong ≥ 300 ms ở tần số detector đã chọn |
 
 Test bắt buộc theo pha:

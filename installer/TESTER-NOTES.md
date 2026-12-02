@@ -1,5 +1,29 @@
 # Ghi chú cho team test — AZ Soundtech Hands-free v1.7.0
 
+## Đang chờ bản sau — lane L3c (AI `TỰ LÁI`: AI tự áp dụng, không cần bấm): CHƯA đóng gói
+
+> ### BẮT BUỘC đọc trước khi thử `TỰ LÁI`
+> - **Thử ở âm lượng THẤP trước**, có người ngồi tay trên fader, ở **AUTO**. Đây là lần đầu AI tự đổi notch khi không ai bấm.
+> - **Chưa có lượt gọi nhà cung cấp AI thật nào được kiểm** (từ L3a tới nay chỉ có thử bằng máy chủ giả). Chúng tôi không biết AI thật sẽ
+>   đề xuất gì. **Âm thanh được chặn bởi bộ kiểm viết bằng C++ trong app, không phải bởi AI**: nó chỉ có thể đào sâu một bậc (tối đa 6 dB) ở notch
+>   detector đã đặt, giữ, hoặc nhả; không thể đặt notch, xoá thẳng, đổi Q, tăng mức, hay chạm notch khác.
+> - **Hãy bấm `GOOD` hoặc `FALSE` trên mọi notch** (GOOD = đúng là hú, FALSE = đặt oan) **và gửi lại log `session-*.jsonl`**
+>   (`%APPDATA%\AZSoundtech\HandsFree\logs\`). Đây là việc quan trọng nhất bạn làm được.
+
+**Âm thanh đổi ở bản này CHỈ ở `TỰ LÁI`.** Ở `TẮT` / `BÓNG` / `GỢI Ý` bản này nghe y như L3b.
+
+**Thử thế nào** (Geek mode; cần khoá API đã lưu + đồng ý ở `CÀI AI`; để ở **AUTO**):
+1. Bấm `TỰ LÁI` trên công tắc AI; đọc câu hỏi và bấm `XÁC NHẬN` (hoặc `HỦY`). Nút `TỰ LÁI` mờ nếu thiếu khoá hoặc đồng ý, kèm một dòng nói vì sao.
+2. Khi AI đề xuất và bộ kiểm chấp nhận, notch đổi **ngay, không cần bấm**: dòng mới ở mục `ĐÃ ÁP DỤNG` mang nhãn `AI` (cú bấm của bạn mang nhãn `BẠN`),
+   cột `BY` thành `D>A`. Đề xuất không qua bộ kiểm hiện như gợi ý thường kèm lý do.
+3. **Hoàn tác:** nút `HOÀN TÁC` ở dòng `AI` (hoặc `HOÀN TÁC HẾT AI`). Notch đó bị **cấm AI 10 phút**. **Ba lần hoàn tác trong 10 phút thì `TỰ LÁI` tắt về `GỢI Ý`.**
+4. Giới hạn: mỗi lượt tối đa 2 đào / 2 giữ / 2 nhả, một hành động mỗi notch; tối đa 6 hành động tự động mỗi 10 phút; một notch chỉ được đào lại sau 5 phút.
+5. Công tắc tự về `GỢI Ý` kèm một câu cố định khi: 3 lượt hỏng liên tiếp; BYPASS / SOUNDCHECK / lane M đo; mất khoá hoặc tắt đồng ý; khởi động lại thiết bị,
+   nạp preset, CLEAR ALL. Nó **không tự bật lại** cho tới khi bạn mở app lại và chọn `TỰ LÁI` lần nữa.
+
+**Hãy báo cho chúng tôi:** (a) AI nào tự đổi notch mà bạn thấy **sai / nguy hiểm** (kèm giờ để tra log); (b) có tiếng "cạch" khi tự áp dụng không; (c) công tắc
+có tự tụt về `GỢI Ý` ngoài ý muốn không, và câu hiện ra nói gì; (d) hộp xác nhận có rõ không; (e) bạn muốn giới hạn chặt hơn hay lỏng hơn.
+
 ## Đang chờ bản sau — lane L3b (bạn bấm `ÁP DỤNG` đề xuất của AI, và `HOÀN TÁC`): CHƯA đóng gói
 
 > ### Việc bạn làm được ngay, bản nào cũng vậy

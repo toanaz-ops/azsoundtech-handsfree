@@ -1070,6 +1070,23 @@ báo số mục đã hoàn tác. Sổ chỉ đổi trạng thái khi `AiApplyLed
 **Đánh dấu.** Notch đã đổi qua `ÁP DỤNG`: `placedBy` giữ nguyên, `lastChangedBy = Llm` → cột `BY` `D>A`, chữ `A` + ô vuông
 trên biểu đồ; sau hoàn tác `lastChangedBy = Human` → `D>H`, mất ô vuông.
 
+**Tự lái của LLM (lane L3c — CHƯA đóng gói; mức ra: như L3b nhưng không cần bấm).** `kLlmAiCeiling = Act` (trần mạng nơ-ron vẫn `Shadow`). Cửa vẫn
+là một: `AiSupervisor::applyShownProposal(id, source)` → `AiApplyLedger::apply` → `validateApply` → controller; `AiApplySource::Autonomous`
+chỉ được gọi đúng một lần trong mã (vòng tự áp dụng ở `onResult`, sau khi sách đề xuất dựng xong, và chỉ khi chế độ hiệu lực là `Act`).
+`validateApply` có khối chỉ-cho-Autonomous theo thứ tự: notch cấm (`notch_off_limits`) → đã hành động trong lượt (`notch_acted_this_turn`)
+→ (đào: `too_many_deepens_in_turn`, `notch_deepen_too_soon` | giữ: `too_many_holds_in_turn`) → cửa sổ trượt (`rolling_limit_reached`). Hằng số
+(`AiAction.h`): 2 đào / 2 giữ / 2 nhả mỗi lượt (lượt nhả thứ hai không tới được: khoảng 120 s toàn app và một lượt nhả mỗi slot chặn trước), 1
+hành động / notch / lượt, 6 hành động / 10 phút, 5 phút giữa hai lần đào cùng notch, 10 phút cấm sau hoàn tác của người, cầu dao hoàn
+tác 3 / 10 phút. Các bộ đếm sống trong chính sổ (`autoApplied_`, `lastAutoDeepenMs_`, `offLimitsUntilMs_`, `autoUndoMs_`), tách khỏi
+`entries_` (cắt ở 64 mục) nên không mất khi sổ cuộn. Cầu dao: `noteWorldEvent(AiDemotion)` hạ nếu chế độ hiệu lực là Act (nếu không chỉ
+`invalidate()`); `demoteAct` đặt `requested_ = Suggest`, khoá `actLocked_` tới khi mở app lại, ghi dòng `ai_mode` (`from`, `to`, `cause`),
+KHÔNG xoá `consecutiveFailures_`. Có thêm lưới trạng thái trong `tick()` và đầu `onResult()` (engine khác AUTO hay đang đo → hạ) phòng một
+sự kiện không đi qua `noteWorldEvent`. Tệp trạng thái (schema 2) chỉ ở Act có thêm `limits` và `deepen_locked_s` / `off_limits_s` mỗi notch;
+sidecar `copilot.py` kiểm chặt các khoá này (bản đóng băng cũ sẽ từ chối tệp Act và dính cầu dao 3 lượt hỏng, nên phải dựng lại exe).
+GUI: `CopilotPanel` có bước xác nhận đồng bộ ngay trong bảng (không bất đồng bộ nên không cần SafePointer / token), nhãn `AI` / `BẠN` ở dòng sổ,
+nhãn `AI TỰ LÁI` chỉ-đọc ở `DumbView`; mỗi `AiDemotion` và `AiRefusal` có một câu cố định (test duyệt từng enumerator). Test: `LlmAct.*`
+(26) gồm test thuộc tính 5000 lượt trên tap sống.
+
 ## 8. Trạng thái & kiểm chứng (07/09/2026, v1.2.0 — đã hiện thực, qua gate ctest 547/547, đã đóng gói alpha)
 
 **1.4.1: đã đóng gói alpha 2026-11-09 từ `main` `7408f73`, gate ctest 847/847 — detector nghe riêng từng làn (PR #43) và sửa một slot chỉ đặt lại slot đó (PR #44); 0 dB ở mọi ngõ ra. Chi tiết: `docs/release-notes/1.4.1-alpha.md`.**

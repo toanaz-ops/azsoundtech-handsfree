@@ -1794,6 +1794,7 @@ void MainComponent::setAiUsableForTest (bool usable)
     // A check time far in the future keeps readAiState() from re-asking the DPAPI store.
     aiUsableCached_ = usable;
     aiUsableCheckedMs_ = std::numeric_limits<std::int64_t>::max() / 2;
+    refreshAiViews();   // the TU LAI segment follows the gate at once
 }
 
 void MainComponent::loadNetworkModel (const std::function<std::unique_ptr<CandidateClassifier> (juce::String&)>& make)
