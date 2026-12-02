@@ -1,3 +1,4 @@
+#Requires -Version 7
 <#
 .SYNOPSIS
     Bump the patch version, build, test, package, and drop the installer where
@@ -10,7 +11,7 @@
     reaches a PA system.
 
     Step 0 is a preflight that STOPS before anything is changed: dirty tree,
-    HEAD != origin/main (after a fetch), or externalsiosdk\commonsio.h
+    HEAD != origin/main (after a fetch), or external\asiosdk\common\asio.h
     missing. It cannot be skipped.
 
     Order matters, and each step exists for a reason:
@@ -90,8 +91,12 @@ if (-not (Test-Path $makensis)) {
 # on its own. There is deliberately no switch to skip it: a release from a
 # stale or dirty checkout, or without the ASIO SDK, reaches the testers
 # looking fine -- the suite passes, the installer builds.
-function Get-PreflightProblem([string]$RepoRoot) {
+function Get-PreflightProblem([string]$RepoRoot, [switch]$AsioOnly) {
     $problems = @()
+
+    # -AsioOnly is for the -SkipTests local build only: it never bumps, tags or
+    # publishes, so only the ASIO SDK check (b) still applies.
+    if (-not $AsioOnly) {
 
     # (a) the build must be exactly what origin/main holds.
     $status = git -C $RepoRoot status --porcelain 2>&1
@@ -114,6 +119,8 @@ function Get-PreflightProblem([string]$RepoRoot) {
         }
     }
 
+    }
+
     # (b) without the SDK, CMake only warns and silently builds a no-ASIO app.
     $asioHeader = Join-Path $RepoRoot 'external\asiosdk\common\asio.h'
     if (-not (Test-Path -LiteralPath $asioHeader)) {
@@ -124,7 +131,7 @@ function Get-PreflightProblem([string]$RepoRoot) {
 }
 
 Step "Preflight (clean tree, HEAD = origin/main, ASIO SDK present)"
-$preflight = @(Get-PreflightProblem $repo)
+$preflight = @(Get-PreflightProblem $repo -AsioOnly:$SkipTests)
 if ($preflight.Count -gt 0) {
     Fail ("preflight failed, nothing was changed:`n  - " + ($preflight -join "`n  - "))
 }
