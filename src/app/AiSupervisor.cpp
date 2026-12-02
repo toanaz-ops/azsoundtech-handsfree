@@ -213,6 +213,10 @@ juce::String AiSupervisor::buildStateJson (const AiStateSnapshot& state, std::ui
         lim->setProperty ("deepen_gap_s", (int) (kAiDeepenGapPerNotchMs / 1000));
         lim->setProperty ("min_release_gap_s", (int) (kAiMinReleaseGapMs / 1000));
         lim->setProperty ("undo_off_limits_s", (int) (kAiUndoOffLimitsMs / 1000));
+        lim->setProperty ("max_holds_per_notch_per_window", kAiMaxHoldsPerNotchPerWindow);   // D20
+        lim->setProperty ("hold_window_s", (int) (kAiHoldWindowMs / 1000));
+        lim->setProperty ("undo_breaker_count", kAiUndoBreakerCount);                      // D20: the numbers the prompt quotes
+        lim->setProperty ("undo_breaker_window_s", (int) (kAiUndoBreakerWindowMs / 1000));
         root->setProperty ("limits", juce::var (lim));
     }
 
@@ -282,6 +286,8 @@ juce::String AiSupervisor::buildStateJson (const AiStateSnapshot& state, std::ui
                 };
                 no->setProperty ("deepen_locked_s", lockedOf (autonomy != nullptr ? &autonomy->deepenLockedS : nullptr));
                 no->setProperty ("off_limits_s", lockedOf (autonomy != nullptr ? &autonomy->offLimitsS : nullptr));
+                no->setProperty ("holds_left", juce::jmax (0, kAiMaxHoldsPerNotchPerWindow
+                                                                 - lockedOf (autonomy != nullptr ? &autonomy->holdsUsed : nullptr)));
             }
             notches.add (juce::var (no));
         }
@@ -380,6 +386,8 @@ void AiSupervisor::setRequestedMode (AiMode mode)
     if (mode == requested_)
         return;
     requested_ = mode;
+    if (mode == AiMode::Act)
+        lastDemotion_.reset();   // D20: the operator switched it back on; the old notice is answered
     consecutiveFailures_ = 0;   // any AI-mode change lifts the failure pause
     log (aiModeEventToVar (requested_, effectiveLlmMode(), effectiveNetworkMode()));
     cancelWorld();
@@ -421,7 +429,7 @@ void AiSupervisor::demoteAct (AiDemotion cause)
     if (requested_ != AiMode::Act)
         return;
     requested_ = AiMode::Suggest;
-    actLocked_ = true;
+    actLocked_ = aiDemotionIsSticky (cause);   // D20: only a judgement breaker is for the whole session
     lastDemotion_ = cause;
     pendingRecurring_ = pendingManual_ = false;
     cancelWorld();   // cancels a call in flight (its result is dropped) and makes every shown proposal stale
@@ -448,10 +456,12 @@ AiAutonomyView AiSupervisor::autonomyViewFor (const AiStateSnapshot& state) cons
             const auto g = globalNid (s.slot, n.nid);
             if (g == 0)
                 continue;
-            const auto deepen = ledger_.deepenLockedMs (s.slot, n.nid);
-            const auto off = ledger_.offLimitsMs (s.slot, n.nid);
+            const auto deepen = ledger_.deepenLockedMs (s.slot, n.lane, n.hz);
+            const auto off = ledger_.offLimitsMs (s.slot, n.lane, n.hz);
             if (deepen > 0) v.deepenLockedS[g] = (int) ((deepen + 999) / 1000);
             if (off > 0)    v.offLimitsS[g]    = (int) ((off + 999) / 1000);
+            if (const int used = ledger_.holdsInWindow (s.slot, n.lane, n.hz); used > 0)
+                v.holdsUsed[g] = used;
         }
     return v;
 }
@@ -666,7 +676,10 @@ void AiSupervisor::tick()
     ++stateSeq_;
     configured_ = state.configured;
     if (state.binHz > 0.0)
+    {
         binHzHint_ = state.binHz;
+        ledger_.setBinHz (state.binHz);
+    }
 
     // Lane L3c backstop: state, not events. soundcheckConfirmPending_ sets `measuring` without any
     // world-event call, and a missed call site must not leave Act running beside a frozen engine.
@@ -941,7 +954,7 @@ void AiSupervisor::onResult (std::uint32_t generation, const CopilotRunResult& r
     {
         if (effectiveLlmMode() != AiMode::Act || shutDown_)
             break;
-        applyShownProposal (id, AiApplySource::Autonomous);
+        applyImpl (id, AiApplySource::Autonomous);
     }
 }
 
@@ -1001,7 +1014,7 @@ AiPolicyState AiSupervisor::policyFor (const AiStateSnapshot& state, const Shown
     policy.nowMs = now();
     policy.lastReleaseAppliedMs = ledger_.lastReleaseAppliedMs();
     policy.releasesAppliedThisTurn = ledger_.releasesAppliedForGeneration (proposal.generation);
-    ledger_.fillAutonomy (policy, proposal.proposal.nid, proposal.generation);   // lane L3c: read only for Autonomous
+    ledger_.fillAutonomy (policy, proposal.proposal.nid, proposal.generation, proposal.lane, proposal.hz);   // lane L3c: read only for Autonomous
     return policy;
 }
 
@@ -1029,7 +1042,12 @@ std::vector<AiSupervisor::ApplyVerdict> AiSupervisor::applyVerdicts() const
     return out;
 }
 
-AiApplyLedger::ApplyOutcome AiSupervisor::applyShownProposal (std::uint32_t proposalId, AiApplySource source)
+AiApplyLedger::ApplyOutcome AiSupervisor::applyShownProposal (std::uint32_t proposalId)
+{
+    return applyImpl (proposalId, AiApplySource::HumanClick);
+}
+
+AiApplyLedger::ApplyOutcome AiSupervisor::applyImpl (std::uint32_t proposalId, AiApplySource source)
 {
     AiApplyLedger::ApplyOutcome out;
     const ShownProposal* shown = nullptr;

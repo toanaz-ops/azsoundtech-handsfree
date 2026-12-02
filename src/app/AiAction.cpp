@@ -228,6 +228,7 @@ const char* aiRefusalName (AiRefusal refusal) noexcept
         case AiRefusal::NotchActedThisTurn:   return "notch_acted_this_turn";
         case AiRefusal::RollingLimitReached:  return "rolling_limit_reached";
         case AiRefusal::NotchDeepenTooSoon:   return "notch_deepen_too_soon";
+        case AiRefusal::NotchHoldBudgetSpent: return "notch_hold_budget_spent";
         case AiRefusal::NotchOffLimits:       return "notch_off_limits";
     }
     return "unknown_nid";
@@ -520,8 +521,13 @@ std::optional<AiRefusal> validateApply (const AiProposal& proposal, std::uint32_
             if (policy.lastAutoDeepenOnNotchMs && policy.nowMs - *policy.lastAutoDeepenOnNotchMs < kAiDeepenGapPerNotchMs)
                 return AiRefusal::NotchDeepenTooSoon;
         }
-        else if (proposal.tool == Tool::Hold && policy.autoHoldsThisTurn >= kAiMaxHoldsPerTurn)
-            return AiRefusal::TooManyHoldsInTurn;
+        else if (proposal.tool == Tool::Hold)
+        {
+            if (policy.autoHoldsThisTurn >= kAiMaxHoldsPerTurn)
+                return AiRefusal::TooManyHoldsInTurn;
+            if (policy.autoHoldsOnNotchInWindow >= kAiMaxHoldsPerNotchPerWindow)
+                return AiRefusal::NotchHoldBudgetSpent;
+        }
         if (policy.autoAppliedInWindow >= kAiMaxAutonomousPerWindow)
             return AiRefusal::RollingLimitReached;
     }

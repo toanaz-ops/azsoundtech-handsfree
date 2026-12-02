@@ -127,14 +127,20 @@ public:
     // Kept apart from entries_ on purpose: entries_ is trimmed at kMaxEntries and loses a state when
     // an entry is undone, while a rolling limit must keep counting an action that was taken back.
     /** Fills the autonomy fields of `policy` for a proposal addressing `globalNid` from the call `generation`. */
-    void fillAutonomy (AiPolicyState& policy, std::uint32_t globalNid, std::uint32_t generation) const;
+    void fillAutonomy (AiPolicyState& policy, std::uint32_t globalNid, std::uint32_t generation,
+                       int lane, float hz) const;
+    /** D20: the rolling per-notch limits are keyed by (slot, lane, bin +-1), not by nid, so a notch released and
+        re-placed at the same bin inherits them. `binHz` is the analyser's bin width (0 = unknown: 23.4375). */
+    void setBinHz (double binHz) noexcept { binHz_ = binHz; }
     /** Human undos of AUTONOMOUS entries in the last `windowMs` (the circuit breaker's count). */
     [[nodiscard]] int autonomousUndosSince (std::int64_t windowMs) const;
     /** Autonomous actions applied in the last kAiAutonomousWindowMs. */
     [[nodiscard]] int autonomousAppliedInWindow() const;
     /** Milliseconds until an autonomous deepen / any autonomous action of this notch is allowed again (0 = now). */
-    [[nodiscard]] std::int64_t deepenLockedMs (int slot, std::uint32_t localNid) const;
-    [[nodiscard]] std::int64_t offLimitsMs (int slot, std::uint32_t localNid) const;
+    [[nodiscard]] std::int64_t deepenLockedMs (int slot, int lane, float hz) const;
+    [[nodiscard]] std::int64_t offLimitsMs (int slot, int lane, float hz) const;
+    /** Autonomous holds of this notch applied in the last kAiHoldWindowMs (undone ones count). */
+    [[nodiscard]] int holdsInWindow (int slot, int lane, float hz) const;
 
 private:
     static constexpr std::size_t kMaxEntries = 64;
@@ -157,8 +163,12 @@ private:
     // Lane L3c.
     struct AutoRecord { std::int64_t ms; int slot; std::uint32_t localNid; AiProposal::Tool tool; std::uint32_t generation; };
     std::deque<AutoRecord> autoApplied_;                          // pruned to the last kAiAutonomousWindowMs
-    std::map<std::pair<int, std::uint32_t>, std::int64_t> lastAutoDeepenMs_;   // (slot, local nid) -> ms
-    std::map<std::pair<int, std::uint32_t>, std::int64_t> offLimitsUntilMs_;   // (slot, local nid) -> ms
+    struct NotchStamp { int slot; int lane; float hz; std::int64_t ms; };   // ms: when it happened / (off-limits) until
+    std::deque<NotchStamp> autoDeepens_;                          // pruned to kAiDeepenGapPerNotchMs
+    std::deque<NotchStamp> autoHolds_;                            // pruned to kAiHoldWindowMs
+    std::deque<NotchStamp> offLimits_;                            // ms = until
+    double binHz_ = 0.0;
+    [[nodiscard]] bool sameNotch (const NotchStamp& s, int slot, int lane, float hz) const;
     std::deque<std::int64_t> autoUndoMs_;                         // human undos of autonomous entries
     void pruneAutonomy (std::int64_t nowMs);
 };

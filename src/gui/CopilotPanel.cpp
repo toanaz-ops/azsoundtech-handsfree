@@ -95,28 +95,32 @@ const char* const kRefModeBelowAct = "T\xe1\xbb\xb0 L\xc3\x81I ch\xc6\xb0" "a m\
 const char* const kRefNoActionTool = "Kh\xc3\xb4ng c\xc3\xb3 g\xc3\xac \xc4\x91\xe1\xbb\x83 \xc3\xa1p d\xe1\xbb\xa5ng.";
 const char* const kRefReleaseRunning = "\xc4\x90" "ang nh\xe1\xba\xa3 m\xe1\xbb\x99t notch \xe1\xbb\x9f \xc4\x91\xc3\xa2y.";
 const char* const kRefHoldActive = "Notch \xc4\x91" "ang \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c gi\xe1\xbb\xaf.";
-const char* const kRefReleaseTooSoon = "V\xe1\xbb\xab" "a nh\xe1\xba\xa3 xong, ch\xe1\xbb\x9d 2 ph\xc3\xbat.";
-const char* const kRefTooManyReleases = "L\xc6\xb0\xe1\xbb\xa3t n\xc3\xa0y \xc4\x91\xc3\xa3 nh\xe1\xba\xa3 \xc4\x91\xe1\xbb\xa7 2 notch.";
+const char* const kRefReleaseTooSoon = "V\xe1\xbb\xab" "a nh\xe1\xba\xa3 xong, ch\xe1\xbb\x9d {m} ph\xc3\xbat.";
+const char* const kRefTooManyReleases = "L\xc6\xb0\xe1\xbb\xa3t n\xc3\xa0y \xc4\x91\xc3\xa3 nh\xe1\xba\xa3 \xc4\x91\xe1\xbb\xa7 {n} notch.";
 const char* const kRefNotchReleasing = "Notch " "\xc4\x91" "ang " "\xc4\x91\xc6\xb0\xe1\xbb\xa3" "c nh\xe1\xba\xa3, ho\xc3\xa0n t\xc3\xa1" "c l\xe1\xbb\x87nh nh\xe1\xba\xa3 tr\xc6\xb0\xe1\xbb\x9b" "c.";
 const char* const kActNeedsCreds = "T\xe1\xbb\xb0 L\xc3\x81I: c\xe1\xba\xa7n kho\xc3\xa1 API v\xc3\xa0 \xc4\x91\xe1\xbb\x93ng \xc3\xbd chia s\xe1\xba\xbb d\xe1\xbb\xaf li\xe1\xbb\x87u (C\xc3\x80I AI).";
-const char* const kDemoFailures = "T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xc3\xa3 t\xe1\xba\xaft: AI l\xe1\xbb\x97i 3 l\xc6\xb0\xe1\xbb\xa3t li\xc3\xaan ti\xe1\xba\xbfp. M\xe1\xbb\x9f l\xe1\xba\xa1i app \xc4\x91\xe1\xbb\x83 b\xe1\xba\xadt l\xe1\xba\xa1i.";
-const char* const kDemoUndos = "T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xc3\xa3 t\xe1\xba\xaft: b\xe1\xba\xa1n ho\xc3\xa0n t\xc3\xa1" "c 3 l\xe1\xba\xa7n trong 10 ph\xc3\xbat. M\xe1\xbb\x9f l\xe1\xba\xa1i app \xc4\x91\xe1\xbb\x83 b\xe1\xba\xadt l\xe1\xba\xa1i.";
-const char* const kDemoEngine = "T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xc3\xa3 t\xe1\xba\xaft: m\xc3\xa1y chuy\xe1\xbb\x83n BYPASS / SOUNDCHECK ho\xe1\xba\xb7" "c \xc4\x91" "ang \xc4\x91o. M\xe1\xbb\x9f l\xe1\xba\xa1i app \xc4\x91\xe1\xbb\x83 b\xe1\xba\xadt l\xe1\xba\xa1i.";
-const char* const kDemoCredentials = "T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xc3\xa3 t\xe1\xba\xaft: kho\xc3\xa1 API ho\xe1\xba\xb7" "c \xc4\x91\xe1\xbb\x93ng \xc3\xbd chia s\xe1\xba\xbb kh\xc3\xb4ng c\xc3\xb2n. M\xe1\xbb\x9f l\xe1\xba\xa1i app \xc4\x91\xe1\xbb\x83 b\xe1\xba\xadt l\xe1\xba\xa1i.";
-const char* const kDemoWorld = "T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xc3\xa3 t\xe1\xba\xaft: \xc4\x91\xe1\xbb\x95i thi\xe1\xba\xbft b\xe1\xbb\x8b, n\xe1\xba\xa1p preset ho\xe1\xba\xb7" "c xo\xc3\xa1 h\xe1\xba\xbft notch. M\xe1\xbb\x9f l\xe1\xba\xa1i app \xc4\x91\xe1\xbb\x83 b\xe1\xba\xadt l\xe1\xba\xa1i.";
-const char* const kActConfirm = "B\xe1\xba\xadt T\xe1\xbb\xb0 L\xc3\x81I? AI s\xe1\xba\xbd t\xe1\xbb\xb1 \xc4\x91\xc3\xa0o s\xc3\xa2u m\xe1\xbb\x99t b\xe1\xba\xad" "c, gi\xe1\xbb\xaf ho\xe1\xba\xb7" "c nh\xe1\xba\xa3 c\xc3\xa1" "c notch do detector \xc4\x91\xe1\xba\xb7t, kh\xc3\xb4ng bao gi\xe1\xbb\x9d t\xc4\x83ng m\xe1\xbb\xa9" "c. B\xe1\xba\xa1n ho\xc3\xa0n t\xc3\xa1" "c \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c \xe1\xbb\x9f \xc4\x90\xc3\x83 \xc3\x81P D\xe1\xbb\xa4NG.";
+const char* const kActNeedsServer = "T\xe1\xbb\xb0 L\xc3\x81I: c\xe1\xba\xa7n \xc4\x91\xe1\xbb\x8b" "a ch\xe1\xbb\x89 m\xc3\xa1y ch\xe1\xbb\xa7 h\xe1\xbb\xa3p l\xe1\xbb\x87 v\xc3\xa0 \xc4\x91\xe1\xbb\x93ng \xc3\xbd chia s\xe1\xba\xbb d\xe1\xbb\xaf li\xe1\xbb\x87u (C\xc3\x80I AI).";
+const char* const kActNeedsHttps = "T\xe1\xbb\xb0 L\xc3\x81I: m\xc3\xa1y ch\xe1\xbb\xa7 ngo\xc3\xa0i m\xc3\xa1y n\xc3\xa0y ph\xe1\xba\xa3i d\xc3\xb9ng https:// (C\xc3\x80I AI).";
+const char* const kActNeedsAuto = "Ch\xe1\xbb\x89 b\xe1\xba\xadt T\xe1\xbb\xb0 L\xc3\x81I khi \xc4\x91" "ang \xe1\xbb\x9f AUTO.";
+const char* const kDemoFailures = "T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xc3\xa3 t\xe1\xba\xaft: AI l\xe1\xbb\x97i {n} l\xc6\xb0\xe1\xbb\xa3t li\xc3\xaan ti\xe1\xba\xbfp. M\xe1\xbb\x9f l\xe1\xba\xa1i app \xc4\x91\xe1\xbb\x83 b\xe1\xba\xadt l\xe1\xba\xa1i.";
+const char* const kDemoUndos = "T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xc3\xa3 t\xe1\xba\xaft: b\xe1\xba\xa1n ho\xc3\xa0n t\xc3\xa1" "c {n} l\xe1\xba\xa7n trong {m} ph\xc3\xbat. M\xe1\xbb\x9f l\xe1\xba\xa1i app \xc4\x91\xe1\xbb\x83 b\xe1\xba\xadt l\xe1\xba\xa1i.";
+const char* const kDemoEngine = "T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xc3\xa3 t\xe1\xba\xaft: m\xc3\xa1y r\xe1\xbb\x9di AUTO ho\xe1\xba\xb7" "c \xc4\x91" "ang \xc4\x91o. V\xe1\xbb\x81 AUTO r\xe1\xbb\x93i b\xe1\xba\xa5m T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xe1\xbb\x83 b\xe1\xba\xadt l\xe1\xba\xa1i.";
+const char* const kDemoCredentials = "T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xc3\xa3 t\xe1\xba\xaft: kho\xc3\xa1 API, \xc4\x91\xe1\xbb\x93ng \xc3\xbd ho\xe1\xba\xb7" "c c\xe1\xba\xa5u h\xc3\xacnh AI \xc4\x91\xc3\xa3 \xc4\x91\xe1\xbb\x95i. Ki\xe1\xbb\x83m tra C\xc3\x80I AI r\xe1\xbb\x93i b\xe1\xba\xa5m T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xe1\xbb\x83 b\xe1\xba\xadt l\xe1\xba\xa1i.";
+const char* const kDemoWorld = "T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xc3\xa3 t\xe1\xba\xaft: \xc4\x91\xe1\xbb\x95i thi\xe1\xba\xbft b\xe1\xbb\x8b, n\xe1\xba\xa1p preset ho\xe1\xba\xb7" "c xo\xc3\xa1 h\xe1\xba\xbft notch. B\xe1\xba\xa5m T\xe1\xbb\xb0 L\xc3\x81I \xc4\x91\xe1\xbb\x83 b\xe1\xba\xadt l\xe1\xba\xa1i.";
+const char* const kActConfirm = "AI s\xe1\xba\xbd t\xe1\xbb\xb1 \xc4\x91\xc3\xa0o s\xc3\xa2u m\xe1\xbb\x99t b\xe1\xba\xad" "c, gi\xe1\xbb\xaf ho\xe1\xba\xb7" "c nh\xe1\xba\xa3 c\xc3\xa1" "c notch do detector \xc4\x91\xe1\xba\xb7t, kh\xc3\xb4ng bao gi\xe1\xbb\x9d t\xc4\x83ng m\xe1\xbb\xa9" "c. B\xe1\xba\xa1n ho\xc3\xa0n t\xc3\xa1" "c \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c \xe1\xbb\x9f \xc4\x90\xc3\x83 \xc3\x81P D\xe1\xbb\xa4NG.";
 const char* const kActConfirmButton = "X\xc3\x81" "C NH\xe1\xba\xacN";
 const char* const kActCancelButton = "H\xe1\xbb\xa6Y";
 const char* const kActConfirmStatus = "B\xe1\xba\xadt T\xe1\xbb\xb0 L\xc3\x81I?";
-const char* const kExplainAct = "AI t\xe1\xbb\xb1 \xc3\xa1p d\xe1\xbb\xa5ng \xc4\x91\xe1\xbb\x81 xu\xe1\xba\xa5t \xc4\x91\xc3\xa3 qua ki\xe1\xbb\x83m: \xc4\x91\xc3\xa0o s\xc3\xa2u m\xe1\xbb\x99t b\xe1\xba\xad" "c, gi\xe1\xbb\xaf, nh\xe1\xba\xa3 notch do detector \xc4\x91\xe1\xba\xb7t (t\xe1\xbb\x91i \xc4\x91" "a 6 vi\xe1\xbb\x87" "c / 10 ph\xc3\xbat). Ho\xc3\xa0n t\xc3\xa1" "c \xe1\xbb\x9f \xc4\x90\xc3\x83 \xc3\x81P D\xe1\xbb\xa4NG.";
+const char* const kExplainAct = "AI t\xe1\xbb\xb1 \xc3\xa1p d\xe1\xbb\xa5ng \xc4\x91\xe1\xbb\x81 xu\xe1\xba\xa5t \xc4\x91\xc3\xa3 qua ki\xe1\xbb\x83m: \xc4\x91\xc3\xa0o s\xc3\xa2u m\xe1\xbb\x99t b\xe1\xba\xad" "c, gi\xe1\xbb\xaf, nh\xe1\xba\xa3 notch do detector \xc4\x91\xe1\xba\xb7t (t\xe1\xbb\x91i \xc4\x91" "a {n} vi\xe1\xbb\x87" "c / {m} ph\xc3\xbat). Ho\xc3\xa0n t\xc3\xa1" "c \xe1\xbb\x9f \xc4\x90\xc3\x83 \xc3\x81P D\xe1\xbb\xa4NG.";
 const char* const kTagAi = "AI";
 const char* const kTagYou = "B\xe1\xba\xa0N";
-const char* const kRefTooManyDeepens = "L\xc6\xb0\xe1\xbb\xa3t n\xc3\xa0y AI \xc4\x91\xc3\xa3 t\xe1\xbb\xb1 \xc4\x91\xc3\xa0o s\xc3\xa2u \xc4\x91\xe1\xbb\xa7 2 notch.";
-const char* const kRefTooManyHolds = "L\xc6\xb0\xe1\xbb\xa3t n\xc3\xa0y AI \xc4\x91\xc3\xa3 t\xe1\xbb\xb1 gi\xe1\xbb\xaf \xc4\x91\xe1\xbb\xa7 2 notch.";
+const char* const kRefTooManyDeepens = "L\xc6\xb0\xe1\xbb\xa3t n\xc3\xa0y AI \xc4\x91\xc3\xa3 t\xe1\xbb\xb1 \xc4\x91\xc3\xa0o s\xc3\xa2u \xc4\x91\xe1\xbb\xa7 {n} notch.";
+const char* const kRefTooManyHolds = "L\xc6\xb0\xe1\xbb\xa3t n\xc3\xa0y AI \xc4\x91\xc3\xa3 t\xe1\xbb\xb1 gi\xe1\xbb\xaf \xc4\x91\xe1\xbb\xa7 {n} notch.";
 const char* const kRefNotchActed = "AI \xc4\x91\xc3\xa3 t\xe1\xbb\xb1 x\xe1\xbb\xad l\xc3\xbd notch n\xc3\xa0y trong l\xc6\xb0\xe1\xbb\xa3t n\xc3\xa0y.";
-const char* const kRefRollingLimit = "AI \xc4\x91\xc3\xa3 t\xe1\xbb\xb1 l\xc3\xa0m \xc4\x91\xe1\xbb\xa7 6 vi\xe1\xbb\x87" "c trong 10 ph\xc3\xbat.";
-const char* const kRefDeepenTooSoon = "Notch n\xc3\xa0y v\xe1\xbb\xab" "a \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c AI \xc4\x91\xc3\xa0o s\xc3\xa2u, ch\xe1\xbb\x9d 5 ph\xc3\xbat.";
-const char* const kRefOffLimits = "B\xe1\xba\xa1n v\xe1\xbb\xab" "a ho\xc3\xa0n t\xc3\xa1" "c notch n\xc3\xa0y, AI \xc4\x91\xe1\xbb\x83 y\xc3\xaan 10 ph\xc3\xbat.";
+const char* const kRefRollingLimit = "AI \xc4\x91\xc3\xa3 t\xe1\xbb\xb1 l\xc3\xa0m \xc4\x91\xe1\xbb\xa7 {n} vi\xe1\xbb\x87" "c trong {m} ph\xc3\xbat.";
+const char* const kRefDeepenTooSoon = "Notch n\xc3\xa0y v\xe1\xbb\xab" "a \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c AI \xc4\x91\xc3\xa0o s\xc3\xa2u, ch\xe1\xbb\x9d {m} ph\xc3\xbat.";
+const char* const kRefOffLimits = "B\xe1\xba\xa1n v\xe1\xbb\xab" "a ho\xc3\xa0n t\xc3\xa1" "c notch n\xc3\xa0y, AI \xc4\x91\xe1\xbb\x83 y\xc3\xaan {m} ph\xc3\xbat.";
+const char* const kRefHoldBudget = "AI \xc4\x91\xc3\xa3 t\xe1\xbb\xb1 gi\xe1\xbb\xaf notch n\xc3\xa0y \xc4\x91\xe1\xbb\xa7 {n} l\xe1\xba\xa7n trong {m} ph\xc3\xbat.";
 const char* const kRefHoldAlreadyActive = "Notch \xc4\x91\xc3\xa3 c\xc3\xb3 l\xe1\xbb\x87nh gi\xe1\xbb\xaf AI, ho\xc3\xa0n t\xc3\xa1" "c l\xe1\xbb\x87nh gi\xe1\xbb\xaf tr\xc6\xb0\xe1\xbb\x9b" "c.";
 const char* const kNoticeUndoNewerFirst = "Ho\xc3\xa0n t\xc3\xa1" "c l\xe1\xbb\x87nh m\xe1\xbb\x9bi h\xc6\xa1n tr\xc6\xb0\xe1\xbb\x9b" "c.";
 const char* const kNoticeUndoMeasuring = "\xc4\x90" "ang \xc4\x91o soundcheck, ch\xc6\xb0" "a ho\xc3\xa0n t\xc3\xa1" "c \xc4\x91\xc6\xb0\xe1\xbb\xa3" "c.";
@@ -891,13 +895,35 @@ CopilotPanel::~CopilotPanel()
 
 //==============================================================================
 // Lane L3a
-juce::String CopilotPanel::actNoteText() { return utf8 (kActNeedsCreds); }
+namespace
+{
+// D20: every number in a user-visible sentence is formatted from the ONE set of C++ constants.
+juce::String fmtN (const char* text, int n = 0, int m = 0)
+{
+    return utf8 (text).replace ("{n}", juce::String (n)).replace ("{m}", juce::String (m));
+}
+int minutes (std::int64_t ms) { return (int) (ms / 60000); }
+} // namespace
+
+juce::String CopilotPanel::actNoteText() { return actBlockText (ActBlock::NeedsKeyAndConsent); }
+juce::String CopilotPanel::actBlockText (const ActBlock block)
+{
+    switch (block)
+    {
+        case ActBlock::None:                  return {};
+        case ActBlock::NeedsKeyAndConsent:    return utf8 (kActNeedsCreds);
+        case ActBlock::NeedsServerAndConsent: return utf8 (kActNeedsServer);
+        case ActBlock::NeedsHttps:            return utf8 (kActNeedsHttps);
+        case ActBlock::NeedsAuto:             return utf8 (kActNeedsAuto);
+    }
+    return {};
+}
 juce::String CopilotPanel::demotionText (const AiDemotion cause)
 {
     switch (cause)
     {
-        case AiDemotion::ConsecutiveFailures: return utf8 (kDemoFailures);
-        case AiDemotion::HumanUndos:          return utf8 (kDemoUndos);
+        case AiDemotion::ConsecutiveFailures: return fmtN (kDemoFailures, kAiFailureBreakerCount);
+        case AiDemotion::HumanUndos:          return fmtN (kDemoUndos, kAiUndoBreakerCount, minutes (kAiUndoBreakerWindowMs));
         case AiDemotion::EngineOrMeasuring:   return utf8 (kDemoEngine);
         case AiDemotion::CredentialsLost:     return utf8 (kDemoCredentials);
         case AiDemotion::WorldChanged:        return utf8 (kDemoWorld);
@@ -957,16 +983,17 @@ juce::String CopilotPanel::refusalText (const AiRefusal refusal)
         case AiRefusal::NoActionTool:           return utf8 (kRefNoActionTool);
         case AiRefusal::ReleaseRunning:         return utf8 (kRefReleaseRunning);
         case AiRefusal::HoldActive:             return utf8 (kRefHoldActive);
-        case AiRefusal::ReleaseTooSoon:         return utf8 (kRefReleaseTooSoon);
-        case AiRefusal::TooManyReleasesInTurn:  return utf8 (kRefTooManyReleases);
+        case AiRefusal::ReleaseTooSoon:         return fmtN (kRefReleaseTooSoon, 0, minutes (kAiMinReleaseGapMs));
+        case AiRefusal::TooManyReleasesInTurn:  return fmtN (kRefTooManyReleases, kAiMaxReleasesPerTurn);
         case AiRefusal::NotchReleasing:         return utf8 (kRefNotchReleasing);
         case AiRefusal::HoldAlreadyActive:      return utf8 (kRefHoldAlreadyActive);
-        case AiRefusal::TooManyDeepensInTurn:   return utf8 (kRefTooManyDeepens);
-        case AiRefusal::TooManyHoldsInTurn:     return utf8 (kRefTooManyHolds);
+        case AiRefusal::TooManyDeepensInTurn:   return fmtN (kRefTooManyDeepens, kAiMaxDeepensPerTurn);
+        case AiRefusal::TooManyHoldsInTurn:     return fmtN (kRefTooManyHolds, kAiMaxHoldsPerTurn);
         case AiRefusal::NotchActedThisTurn:     return utf8 (kRefNotchActed);
-        case AiRefusal::RollingLimitReached:    return utf8 (kRefRollingLimit);
-        case AiRefusal::NotchDeepenTooSoon:     return utf8 (kRefDeepenTooSoon);
-        case AiRefusal::NotchOffLimits:         return utf8 (kRefOffLimits);
+        case AiRefusal::RollingLimitReached:    return fmtN (kRefRollingLimit, kAiMaxAutonomousPerWindow, minutes (kAiAutonomousWindowMs));
+        case AiRefusal::NotchDeepenTooSoon:     return fmtN (kRefDeepenTooSoon, 0, minutes (kAiDeepenGapPerNotchMs));
+        case AiRefusal::NotchOffLimits:         return fmtN (kRefOffLimits, 0, minutes (kAiUndoOffLimitsMs));
+        case AiRefusal::NotchHoldBudgetSpent:   return fmtN (kRefHoldBudget, kAiMaxHoldsPerNotchPerWindow, minutes (kAiHoldWindowMs));
     }
     return utf8 (kNoticeNotApplied);
 }
@@ -1048,7 +1075,7 @@ juce::String CopilotPanel::explainerFor (const AiMode mode)
         case AiMode::Off:     return utf8 (kExplainOff);
         case AiMode::Shadow:  return utf8 (kExplainShadow);
         case AiMode::Suggest: return utf8 (kExplainSuggest);
-        case AiMode::Act:     return utf8 (kExplainAct);
+        case AiMode::Act:     return fmtN (kExplainAct, kAiMaxAutonomousPerWindow, minutes (kAiAutonomousWindowMs));
     }
     return {};
 }
@@ -1087,28 +1114,33 @@ void CopilotPanel::reflectAiMode()
 
 void CopilotPanel::setAiMode (const AiMode mode)
 {
-    // The mode comes from MainComponent; whatever it says wins over a pending confirmation.
+    // The mode comes from MainComponent every 200 ms (and on every supervisor change). A refresh that repeats the
+    // mode already shown must NOT withdraw a pending confirmation -- it would live one timer tick (D20 item 1).
+    // A real change (the operator picked another segment, a breaker demoted, a mode came from settings) does.
+    const bool changed = mode != aiMode_;
     const bool hadConfirm = confirmPending_;
-    confirmPending_ = false;
+    if (changed)
+        confirmPending_ = false;
     aiMode_ = mode;
     reflectAiMode();
-    if (hadConfirm)
+    if (hadConfirm && ! confirmPending_)
         refreshAfterConfirmChange();
 }
 
 // ---- Lane L3c: TU LAI availability and the inline confirmation --------------------------------------------
 bool CopilotPanel::actUsable() const
 {
-    return actAvailable_ && ! actLockedBy_.has_value();
+    return actBlock_ == ActBlock::None && ! actLocked_;
 }
 
-void CopilotPanel::setActAvailability (const bool available, const std::optional<AiDemotion> lockedBy)
+void CopilotPanel::setActState (const ActBlock block, const std::optional<AiDemotion> notice, const bool locked)
 {
-    const bool wasPending = confirmPending_;
-    if (available == actAvailable_ && lockedBy == actLockedBy_)
+    if (block == actBlock_ && notice == actNotice_ && locked == actLocked_)
         return;
-    actAvailable_ = available;
-    actLockedBy_ = lockedBy;
+    const bool wasPending = confirmPending_;
+    actBlock_ = block;
+    actNotice_ = notice;
+    actLocked_ = locked;
     modeSwitch_.getSegmentForTest (kActSegment).setEnabled (actUsable());
     if (! actUsable())
         confirmPending_ = false;   // the precondition went away under a pending confirmation: it can no longer be answered
@@ -1121,11 +1153,13 @@ void CopilotPanel::setActAvailability (const bool available, const std::optional
 
 juce::String CopilotPanel::currentActNote() const
 {
-    if (actLockedBy_)
-        return demotionText (*actLockedBy_);
-    if (! actAvailable_)
-        return actNoteText();
-    return {};
+    // A session lock says why for good; otherwise what is missing NOW is the actionable reason; once nothing is
+    // missing, the last demotion says what ended it and that the operator may switch it back on.
+    if (actLocked_ && actNotice_)
+        return demotionText (*actNotice_);
+    if (actBlock_ != ActBlock::None)
+        return actBlockText (actBlock_);
+    return actNotice_ ? demotionText (*actNotice_) : juce::String();
 }
 
 void CopilotPanel::beginActConfirm()

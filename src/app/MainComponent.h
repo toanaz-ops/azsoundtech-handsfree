@@ -462,6 +462,9 @@ public:
     void setAiUsableForTest (bool usable);
     void setAiLogFileForTest (juce::File file) { aiLogFileOverrideForTest_ = std::move (file); }
     void tickAiForTest() { tickAi(); }
+    void timerCallbackForTest() { timerCallback(); }
+    [[nodiscard]] int aiUsableReadsForTest() const noexcept { return aiUsableReads_; }
+    [[nodiscard]] gui::CopilotPanel::ActBlock actBlockForTest() { return actBlockNow(); }
     // Lane C2 seams. loadNetworkModelForTest swaps in a model (e.g. an assist fixture)
     // exactly the way the constructor loads the embedded one.
     void loadNetworkModelForTest (const std::function<std::unique_ptr<CandidateClassifier> (juce::String&)>& make)
@@ -795,13 +798,17 @@ private:
     struct PendingPlacement { int slot, lane; double hz; std::int64_t atMs; };
     std::mutex placementMutex_;
     std::vector<PendingPlacement> pendingPlacements_;
-    std::int64_t aiUsableCheckedMs_ = -1;   // copilotUsable() decrypts the key: re-check at most every 5 s
+    std::int64_t aiUsableCheckedMs_ = -1;   // copilotUsable() decrypts the key: read ONLY after a credential event (D20)
     bool aiUsableCached_ = false;
+    int aiUsableReads_ = 0;                  // test counter: how many times copilotUsable() really ran
+    juce::String actSetupSignature_;        // provider|model|base URL last seen; a change while in Act ends it (D20)
     std::map<std::uint32_t, std::int64_t> aiNotchFirstSeenMs_;   // global nid -> first read (for age_s)
     juce::File aiLogFileOverrideForTest_;   // empty = the real session log
     [[nodiscard]] std::unique_ptr<AiSupervisor> makeAiSupervisor (std::unique_ptr<AiLauncher> launcher);
     void stopAiAfterCredentialChange();
     [[nodiscard]] bool aiUsableNow();            // lane L3c: cached copilotUsable() (key + consent)
+    [[nodiscard]] bool actEngineReady() const;   // D20: AUTO, lane M not measuring, no soundcheck confirm pending
+    [[nodiscard]] gui::CopilotPanel::ActBlock actBlockNow();   // D20: why TU LAI cannot be chosen, or None
     void noteCredentialsMayHaveChanged();        // lane L3c
     void tickAi();
     [[nodiscard]] AiStateSnapshot readAiState (double riskNowMs);

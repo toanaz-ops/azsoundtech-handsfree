@@ -144,6 +144,7 @@ struct AiAutonomyView
     int appliedInWindow = 0;
     std::map<std::uint32_t, int> deepenLockedS;   // seconds until an autonomous deepen of the notch is allowed
     std::map<std::uint32_t, int> offLimitsS;      // seconds the notch stays off-limits after a human undo
+    std::map<std::uint32_t, int> holdsUsed;       // D20: autonomous holds of the notch in the last hour
 };
 
 //==============================================================================
@@ -205,7 +206,7 @@ public:
     static_assert (kWatchdogMs >= kSuperviseDeadlineS * 1000 + 10000, "watchdog must outlast the sidecar deadline");
     static constexpr int          kMaxPersistedCallStarts = 12;
     static constexpr std::int64_t kFutureToleranceMs   = 60 * 1000;   // a persisted start further ahead than this is dropped
-    static constexpr int          kPauseAfterFailures  = 3;
+    static constexpr int          kPauseAfterFailures  = kAiFailureBreakerCount;
     static constexpr int          kMaxSlots            = 16;
     static constexpr int          kMaxNotchesPerSlot   = 32;
     static constexpr const char*  kStateFileName       = "supervisor-state.json";
@@ -286,9 +287,11 @@ public:
     // controller's own re-validation under its lock. On success the proposal leaves
     // the book (its fate is the ai_decision "applied" line) and a ledger entry is
     // created.
-    // No default for `source`: every caller states who is applying (a default HumanClick made a forgotten
-    // argument look like a person's click).
-    AiApplyLedger::ApplyOutcome applyShownProposal (std::uint32_t proposalId, AiApplySource source);
+    // D20: the PUBLIC door is the operator's. The Autonomous source is not an argument any more: the only
+    // production caller is the auto-apply loop in onResult (a private method), so a second production door
+    // does not compile. `applyAutonomousForTest` is the named test seam (the structural test keeps it out of src/).
+    AiApplyLedger::ApplyOutcome applyShownProposal (std::uint32_t proposalId);
+    AiApplyLedger::ApplyOutcome applyAutonomousForTest (std::uint32_t proposalId) { return applyImpl (proposalId, AiApplySource::Autonomous); }
     AiApplyLedger::UndoOutcome undoAiEntry (std::uint32_t entryId);
     /** Why an undo would be refused right now (lane M measuring, engine in SOUNDCHECK), else None. Fresh read. */
     [[nodiscard]] AiApplyLedger::Block undoBlock() const;
@@ -369,7 +372,8 @@ private:
     [[nodiscard]] bool spendLimitsAllow (std::int64_t nowMs) const;
     void failBeforeStart (AiTrigger trigger, std::uint32_t gen, std::int64_t nowMs);
     void cancelWorld();                         // generation + epoch bump, cancels the call in flight (no demotion)
-    void demoteAct (AiDemotion cause);          // Act -> Suggest for the rest of the session
+    AiApplyLedger::ApplyOutcome applyImpl (std::uint32_t proposalId, AiApplySource source);
+    void demoteAct (AiDemotion cause);          // Act -> Suggest (for the rest of the session only when sticky)
     void checkUndoBreaker();
     [[nodiscard]] AiAutonomyView autonomyViewFor (const AiStateSnapshot& state) const;
 
@@ -404,6 +408,9 @@ private:
     std::vector<std::int64_t> callStartsWall_;   // wall-clock epoch ms, ascending, newest kMaxPersistedCallStarts
     std::int64_t freezeStartMs_ = -1;            // monotonic; >= 0 while BYPASS / SOUNDCHECK / measuring froze the book
     int consecutiveFailures_ = 0;                // automatic calls ending failed/timeout in a row
+public:
+    [[nodiscard]] int consecutiveFailuresForTest() const noexcept { return consecutiveFailures_; }
+private:
 
     std::map<PlacementKey, std::deque<std::int64_t>> placements_;
     bool pendingRecurring_ = false, pendingManual_ = false;

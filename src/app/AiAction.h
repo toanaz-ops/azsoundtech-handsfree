@@ -151,7 +151,8 @@ enum class AiRefusal : std::uint8_t
     NotchActedThisTurn,       // a second autonomous action on the same notch in one call
     RollingLimitReached,      // 6 autonomous actions already applied in the last 10 minutes
     NotchDeepenTooSoon,       // an autonomous deepen of this notch less than 5 minutes ago
-    NotchOffLimits            // the operator took an autonomous action on this notch back < 10 minutes ago
+    NotchOffLimits,           // the operator took an autonomous action on this notch back < 10 minutes ago
+    NotchHoldBudgetSpent      // D20: 2 autonomous holds of this notch already applied in the last 60 minutes
 };
 [[nodiscard]] const char* aiRefusalName (AiRefusal refusal) noexcept;
 
@@ -191,6 +192,9 @@ constexpr int          kAiMaxAutonomousPerWindow    = 6;                 // auto
 constexpr std::int64_t kAiAutonomousWindowMs        = 10 * 60 * 1000;    // ... per 10 minutes (undone ones still count)
 constexpr std::int64_t kAiDeepenGapPerNotchMs       = 5 * 60 * 1000;     // between two autonomous deepens of one notch
 constexpr std::int64_t kAiUndoOffLimitsMs           = 10 * 60 * 1000;    // after a human undid an autonomous action on it
+constexpr int          kAiMaxHoldsPerNotchPerWindow = 2;                 // D20: autonomous holds of ONE notch ...
+constexpr std::int64_t kAiHoldWindowMs              = 60 * 60 * 1000;    // ... per 60 minutes (undone ones still count)
+constexpr int          kAiFailureBreakerCount       = 3;                 // consecutive failed turns that demote Act
 constexpr int          kAiUndoBreakerCount          = 3;                 // human undos of autonomous entries ...
 constexpr std::int64_t kAiUndoBreakerWindowMs       = 10 * 60 * 1000;    // ... within this window demote Act to Suggest
 
@@ -202,9 +206,15 @@ enum class AiDemotion : std::uint8_t
     ConsecutiveFailures,   // 3 failed / invalid turns in a row (the L3a pause)
     HumanUndos,            // 3 human undos of autonomous entries within 10 minutes
     EngineOrMeasuring,     // BYPASS / SOUNDCHECK entered, or lane M measuring
-    CredentialsLost,       // consent withdrawn, key removed or the provider no longer usable
+    CredentialsLost,       // consent withdrawn, key removed, or the provider / model / address changed (D20)
     WorldChanged           // device restart / preset load / CLEAR ALL
 };
+// D20: judgement breakers (the AI itself misbehaved) end Act for the rest of the session; situational ones
+// (the world changed under it) end it but the operator may switch it back on once the preconditions hold again.
+[[nodiscard]] constexpr bool aiDemotionIsSticky (AiDemotion cause) noexcept
+{
+    return cause == AiDemotion::ConsecutiveFailures || cause == AiDemotion::HumanUndos;
+}
 [[nodiscard]] const char* aiDemotionName (AiDemotion cause) noexcept;
 
 struct AiPolicyState
@@ -225,6 +235,7 @@ struct AiPolicyState
     int           autoAppliedInWindow = 0;            // autonomous actions app-wide in the last kAiAutonomousWindowMs
     std::optional<std::int64_t> lastAutoDeepenOnNotchMs;   // this notch
     std::optional<std::int64_t> offLimitsUntilMs;          // this notch: a human undid an autonomous action
+    int           autoHoldsOnNotchInWindow = 0;            // D20: autonomous holds of this notch in the last kAiHoldWindowMs
 };
 
 // nullopt = may be applied. `proposalEpoch` is the world epoch the proposal was

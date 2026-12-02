@@ -95,7 +95,16 @@ public:
     /** Lane L3c. `available` = an API key is stored AND data-sharing consent is on (the supervise call's own
         preconditions); `lockedBy` = a circuit breaker took Act away for the rest of the session (it wins). The TU LAI
         segment is enabled only when available and not locked; otherwise a fixed reason label stays beside the switch. */
-    void setActAvailability (bool available, std::optional<AiDemotion> lockedBy);
+    void setActAvailability (bool available, std::optional<AiDemotion> lockedBy)
+    {
+        setActState (available ? ActBlock::None : ActBlock::NeedsKeyAndConsent, lockedBy, lockedBy.has_value());
+    }
+    /** D20: why TU LAI cannot be chosen right now (greyed, one fixed reason per case). */
+    enum class ActBlock { None, NeedsKeyAndConsent, NeedsServerAndConsent, NeedsHttps, NeedsAuto };
+    /** `block`: what is missing; `notice`: the last demotion (its sentence says whether it can be switched back
+        on); `locked`: a judgement breaker took it for the session. Selectable only when block is None and not locked. */
+    void setActState (ActBlock block, std::optional<AiDemotion> notice, bool locked);
+    static juce::String actBlockText (ActBlock block);
     [[nodiscard]] bool isActUsable() const { return actUsable(); }
     [[nodiscard]] AiMode aiMode() const noexcept { return aiMode_; }
 
@@ -275,8 +284,9 @@ private:
     AiMode aiMode_ = AiMode::Shadow;
     juce::String explainerText_, chipText_;
     // Lane L3c.
-    bool actAvailable_ = false;
-    std::optional<AiDemotion> actLockedBy_;
+    ActBlock actBlock_ = ActBlock::NeedsKeyAndConsent;
+    std::optional<AiDemotion> actNotice_;
+    bool actLocked_ = false;
     bool confirmPending_ = false;
     juce::TextButton actConfirmButton_, actCancelButton_;
     juce::Rectangle<int> explainerBounds_, chipBounds_, actNoteBounds_;

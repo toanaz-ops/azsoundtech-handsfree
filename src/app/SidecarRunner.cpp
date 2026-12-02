@@ -76,6 +76,94 @@ bool isValidCopilotBaseUrl (const juce::String& url)
 
 namespace
 {
+// "127.x.y.z" with four decimal octets (no shorthand: "127.1" is refused, the safe direction).
+bool isLoopbackIpv4 (const juce::String& host)
+{
+    const auto parts = juce::StringArray::fromTokens (host, ".", "");
+    if (parts.size() != 4)
+        return false;
+    for (int i = 0; i < 4; ++i)
+    {
+        const auto& d = parts[i];
+        if (d.isEmpty() || d.length() > 3 || ! d.containsOnly ("0123456789") || d.getIntValue() > 255)
+            return false;
+    }
+    return parts[0].getIntValue() == 127;
+}
+
+// "::1" in any of its zero-padded spellings (the address comes from isValidCopilotBaseUrl: no spaces, no userinfo).
+bool isLoopbackIpv6 (juce::String host)
+{
+    host = host.toLowerCase();
+    if (! host.containsOnly ("0123456789abcdef:"))
+        return false;
+    juce::StringArray groups;
+    const auto dbl = host.indexOf ("::");
+    if (dbl >= 0)
+    {
+        if (host.indexOf (dbl + 1, "::") >= 0 && host.indexOf (dbl + 2, "::") >= 0)
+            return false;
+        auto left = juce::StringArray::fromTokens (host.substring (0, dbl), ":", "");
+        auto right = juce::StringArray::fromTokens (host.substring (dbl + 2), ":", "");
+        left.removeEmptyStrings();
+        right.removeEmptyStrings();
+        if (left.size() + right.size() > 7)
+            return false;
+        groups = left;
+        for (int i = left.size() + right.size(); i < 8; ++i)
+            groups.add ("0");
+        groups.addArray (right);
+    }
+    else
+        groups = juce::StringArray::fromTokens (host, ":", "");
+    if (groups.size() != 8)
+        return false;
+    for (int i = 0; i < 8; ++i)
+    {
+        if (groups[i].isEmpty() || groups[i].length() > 4)
+            return false;
+        const auto v = groups[i].getHexValue32();
+        if (i < 7 ? v != 0 : v != 1)
+            return false;
+    }
+    return true;
+}
+}
+
+bool isActBaseUrlAllowed (const juce::String& url)
+{
+    if (! isValidCopilotBaseUrl (url))
+        return false;
+    if (url.startsWith ("https://"))
+        return true;
+    // Plain http: loopback hosts only. isValidCopilotBaseUrl already refused userinfo, spaces and control characters.
+    auto authority = url.fromFirstOccurrenceOf ("://", false, false)
+                         .upToFirstOccurrenceOf ("/", false, false)
+                         .upToFirstOccurrenceOf ("?", false, false)
+                         .upToFirstOccurrenceOf ("#", false, false);
+    juce::String host;
+    if (authority.startsWithChar ('['))
+    {
+        const auto close = authority.indexOfChar (']');
+        if (close < 0)
+            return false;
+        const auto rest = authority.substring (close + 1);
+        if (rest.isNotEmpty() && (! rest.startsWithChar (':') || ! rest.substring (1).containsOnly ("0123456789")))
+            return false;
+        return isLoopbackIpv6 (authority.substring (1, close));
+    }
+    host = authority.upToFirstOccurrenceOf (":", false, false);
+    const auto port = authority.fromFirstOccurrenceOf (":", false, false);
+    if (authority.containsChar (':') && ! port.containsOnly ("0123456789"))
+        return false;
+    host = host.toLowerCase();
+    while (host.endsWithChar ('.'))
+        host = host.dropLastCharacters (1);
+    return host == "localhost" || isLoopbackIpv4 (host);
+}
+
+namespace
+{
 // Shared by the ask and supervise builders so the two cannot drift: true when
 // provider / model / baseUrl are an acceptable combination.
 bool isValidProviderRequest (const CopilotRequest& request, bool& openaiOut)
