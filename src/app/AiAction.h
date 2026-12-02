@@ -80,6 +80,9 @@ struct AiParseResult
 [[nodiscard]] AiParseResult parseSupervisorOutput (const juce::String& stdoutText,
                                                    std::uint32_t expectedGeneration);
 
+// What the engine is doing (read by the validator and by AiSupervisor).
+enum class AiEngineMode : std::uint8_t { Auto, Soundcheck, Bypass };
+
 // The ring-risk level of the slot a notch lives in. Declared here (not in
 // AiSupervisor.h) because the validator needs it; AiSupervisor.h includes this.
 // Na = the slot has no score yet (unknown), which is NOT "low".
@@ -90,6 +93,7 @@ enum class AiRingRisk : std::uint8_t { Na, Low, Rising, Critical };
 struct AiLiveNotch
 {
     std::uint32_t nid = 0;
+    int           slot = 0;           // lane L3b: the routing slot (a supervisor release is one per slot)
     int           lane = 0, index = 0;
     float         hz = 0.0f;
     float         depthDb = 0.0f;     // the depth RUNNING now
@@ -99,6 +103,15 @@ struct AiLiveNotch
     // The slot's ring risk. Default Na on purpose: a caller that forgets to fill
     // it gets a release REFUSED, never a release shown beside a ringing slot.
     AiRingRisk    ringRisk = AiRingRisk::Na;
+    // Lane L3b. The slot's raw ring-risk score: a 0..1 PRODUCT on CandidateScorer's
+    // scale (same unit as kConfirmScore), NOT peakiness. A release is refused when
+    // `ringRiskValid && ringRiskScore >= kRiskFreezeFraction * kConfirmScore`, in
+    // addition to the held `ringRisk` level above (belt and braces: the level is a
+    // 750 ms-held view of this number).
+    bool          ringRiskValid = false;
+    float         ringRiskScore = 0.0f;
+    bool          held = false;               // an AI hold is running on this notch
+    bool          supervisorRelease = false;  // a supervisor release is climbing on this notch
 };
 
 // The deepen target the validator accepts for a notch, and the one the state
@@ -113,14 +126,60 @@ enum class AiRefusal : std::uint8_t
 {
     UnknownNid, FrequencyMismatch, NotDetectorOrigin,
     NotDeeper, BeyondCeiling, MoreThanOneRung,
-    RingRiskNotLow   // release only: the slot's ring risk is not at its lowest level
+    RingRiskNotLow,  // release only: the slot's ring risk is not at its lowest level
+    // --- lane L3b: refusals of an APPLY (validateApply); validateProposal, the
+    // show path, never returns these.
+    InvalidField,        // NaN / inf / out of range / wrong tool-reason pair / nid 0
+    StaleGeneration,     // the proposal predates the last world-changing event
+    EngineNotAuto,       // BYPASS or SOUNDCHECK
+    Measuring,           // lane M is measuring
+    ModeNotEnabled,      // a human click while the effective LLM mode is below Suggest
+    ModeBelowAct,        // a self-apply (Autonomous) while the effective LLM mode is below Act
+    NoActionTool,        // no_action addresses nothing: there is nothing to apply
+    ReleaseRunning,      // a supervisor release is already running on that slot (or notch, for a hold)
+    HoldActive,          // release on a notch with an AI hold
+    ReleaseTooSoon,      // the previous release was applied < 120 s ago (app-wide)
+    TooManyReleasesInTurn // the third release from one call
 };
 [[nodiscard]] const char* aiRefusalName (AiRefusal refusal) noexcept;
 
 // What became of a proposal that was shown (ai_decision log line).
-enum class AiDecision : std::uint8_t { Dismissed, Expired, Refused, Stale };
+// Lane L3b appends Applied / Undone: a human click applied the proposal / took it back.
+enum class AiDecision : std::uint8_t { Dismissed, Expired, Refused, Stale, Applied, Undone };
 [[nodiscard]] const char* aiDecisionName (AiDecision decision) noexcept;
 
 // nullopt = may be shown. In L3a "accepted" only means "worth displaying".
 [[nodiscard]] std::optional<AiRefusal> validateProposal (const AiProposal& proposal,
                                                          const std::vector<AiLiveNotch>& liveNotches);
+
+// ---------------------------------------------------------------------------
+// Lane L3b (spec 5.2): may this proposal be APPLIED now? Pure.
+
+// Who is applying. HumanClick: an operator pressed APPLY on a shown proposal.
+// Autonomous: the supervisor applying by itself (lane L3c). The caller of this
+// header decides which one it is; the LLM mode ceiling (kLlmAiCeiling) keeps
+// Autonomous refused until L3c raises it.
+enum class AiApplySource : std::uint8_t { HumanClick, Autonomous };
+
+constexpr std::int64_t kAiMinReleaseGapMs   = 120 * 1000;   // between two applied releases, app-wide
+constexpr int          kAiMaxReleasesPerTurn = 2;           // the third release from one call is refused
+
+struct AiPolicyState
+{
+    AiEngineMode  engineMode = AiEngineMode::Auto;
+    bool          measuring = false;                  // lane M is measuring
+    AiMode        effectiveLlmMode = AiMode::Off;     // min(requested, kLlmAiCeiling)
+    std::uint32_t currentEpoch = 0;                   // the supervisor's world epoch NOW
+    std::int64_t  nowMs = 0;                          // the same monotonic clock as lastReleaseAppliedMs
+    std::optional<std::int64_t> lastReleaseAppliedMs; // app-wide: the latest applied release
+    int           releasesAppliedThisTurn = 0;        // releases already applied from this proposal's call
+};
+
+// nullopt = may be applied. `proposalEpoch` is the world epoch the proposal was
+// accepted under. Runs validateProposal (the show checks) after the policy checks,
+// then the apply-only checks. The controller re-validates under its lock anyway.
+[[nodiscard]] std::optional<AiRefusal> validateApply (const AiProposal& proposal,
+                                                      std::uint32_t proposalEpoch,
+                                                      const std::vector<AiLiveNotch>& liveNotches,
+                                                      const AiPolicyState& policy,
+                                                      AiApplySource source);

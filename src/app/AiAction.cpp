@@ -210,6 +210,17 @@ const char* aiRefusalName (AiRefusal refusal) noexcept
         case AiRefusal::BeyondCeiling:     return "beyond_ceiling";
         case AiRefusal::MoreThanOneRung:   return "more_than_one_rung";
         case AiRefusal::RingRiskNotLow:    return "ring_risk_not_low";
+        case AiRefusal::InvalidField:      return "invalid_field";
+        case AiRefusal::StaleGeneration:   return "stale_generation";
+        case AiRefusal::EngineNotAuto:     return "engine_not_auto";
+        case AiRefusal::Measuring:         return "measuring";
+        case AiRefusal::ModeNotEnabled:    return "mode_not_enabled";
+        case AiRefusal::ModeBelowAct:      return "mode_below_act";
+        case AiRefusal::NoActionTool:      return "no_action_tool";
+        case AiRefusal::ReleaseRunning:    return "release_running";
+        case AiRefusal::HoldActive:        return "hold_active";
+        case AiRefusal::ReleaseTooSoon:    return "release_too_soon";
+        case AiRefusal::TooManyReleasesInTurn: return "too_many_releases_in_turn";
     }
     return "unknown_nid";
 }
@@ -222,6 +233,8 @@ const char* aiDecisionName (AiDecision decision) noexcept
         case AiDecision::Expired:   return "expired";
         case AiDecision::Refused:   return "refused";
         case AiDecision::Stale:     return "stale";
+        case AiDecision::Applied:   return "applied";
+        case AiDecision::Undone:    return "undone";
     }
     return "dismissed";
 }
@@ -351,5 +364,111 @@ std::optional<AiRefusal> validateProposal (const AiProposal& proposal,
 
     // L3b: release rate limits and "one AI release in flight per slot" are
     // refused here, once something can actually be applied.
+    return std::nullopt;
+}
+
+// ---------------------------------------------------------------------------
+// Lane L3b: the apply validator.
+
+namespace
+{
+// Same closed reason sets as the parser (readReason), as a predicate.
+bool reasonFitsTool (AiProposal::Tool tool, AiProposal::Reason r)
+{
+    switch (tool)
+    {
+        case Tool::Deepen:  return r == Reason::RecurringAtFrequency || r == Reason::StillRingingAtDepth;
+        case Tool::Hold:    return r == Reason::RecurringAtFrequency || r == Reason::ShowInProgress;
+        case Tool::Release: return r == Reason::JudgedFalse || r == Reason::StaleNoRecurrence;
+        case Tool::NoAction: return r == Reason::NothingToDo || r == Reason::InsufficientData
+                                    || r == Reason::OutsideScope;
+    }
+    return false;
+}
+
+// The parser already enforces all of this on what the model sends; this is for a
+// proposal built any other way (a seam, a future caller, a fuzz). Every
+// comparison is written so that NaN fails it.
+bool proposalFieldsValid (const AiProposal& p)
+{
+    if ((int) p.tool < 0 || (int) p.tool > (int) Tool::NoAction)
+        return false;
+    if (p.tool == Tool::NoAction)
+        return true;
+    if (p.nid == 0)
+        return false;
+    if (! (std::isfinite (p.expectHz) && (double) p.expectHz >= kMinHz && (double) p.expectHz <= kMaxHz))
+        return false;
+    if (! reasonFitsTool (p.tool, p.reason))
+        return false;
+    if (p.tool == Tool::Deepen)
+        return std::isfinite (p.targetDb) && (double) p.targetDb >= kMinTargetDb
+               && (double) p.targetDb <= kMaxTargetDb;
+    if (p.tool == Tool::Hold)
+        return p.holdSeconds >= kMinHoldSeconds && p.holdSeconds <= kMaxHoldSeconds;
+    return true;
+}
+} // namespace
+
+std::optional<AiRefusal> validateApply (const AiProposal& proposal, std::uint32_t proposalEpoch,
+                                        const std::vector<AiLiveNotch>& liveNotches,
+                                        const AiPolicyState& policy, AiApplySource source)
+{
+    if (proposal.tool == Tool::NoAction)
+        return AiRefusal::NoActionTool;
+    if (! proposalFieldsValid (proposal))
+        return AiRefusal::InvalidField;
+
+    if (proposalEpoch != policy.currentEpoch)
+        return AiRefusal::StaleGeneration;
+    if (policy.engineMode != AiEngineMode::Auto)
+        return AiRefusal::EngineNotAuto;
+    if (policy.measuring)
+        return AiRefusal::Measuring;
+
+    // The mode gate. Below Act the LLM may not apply anything BY ITSELF
+    // (Autonomous); a human may still apply what was SHOWN to them, which needs
+    // Suggest (below it nothing is shown at all).
+    if (source == AiApplySource::Autonomous)
+    {
+        if (policy.effectiveLlmMode < AiMode::Act)
+            return AiRefusal::ModeBelowAct;
+    }
+    else if (policy.effectiveLlmMode < AiMode::Suggest)
+        return AiRefusal::ModeNotEnabled;
+
+    if (const auto shown = validateProposal (proposal, liveNotches))
+        return shown;
+
+    const AiLiveNotch* notch = nullptr;
+    for (const auto& n : liveNotches)
+        if (n.nid == proposal.nid)
+        {
+            notch = &n;
+            break;
+        }
+    if (notch == nullptr)
+        return AiRefusal::UnknownNid;   // unreachable: validateProposal found it
+
+    if (proposal.tool == Tool::Release)
+    {
+        // Both sides are 0..1 PRODUCTS on CandidateScorer's scale (the slot's best
+        // candidate score vs kConfirmScore x kRiskFreezeFraction = 0.385), not peakiness.
+        if (notch->ringRiskValid
+            && notch->ringRiskScore >= NotchController::kRiskFreezeFraction * CandidateScorer::kConfirmScore)
+            return AiRefusal::RingRiskNotLow;
+        for (const auto& n : liveNotches)
+            if (n.slot == notch->slot && n.supervisorRelease)
+                return AiRefusal::ReleaseRunning;
+        if (notch->held)
+            return AiRefusal::HoldActive;
+        if (policy.lastReleaseAppliedMs && policy.nowMs - *policy.lastReleaseAppliedMs < kAiMinReleaseGapMs)
+            return AiRefusal::ReleaseTooSoon;
+        if (policy.releasesAppliedThisTurn >= kAiMaxReleasesPerTurn)
+            return AiRefusal::TooManyReleasesInTurn;
+    }
+    else if (proposal.tool == Tool::Hold && notch->supervisorRelease)
+        return AiRefusal::ReleaseRunning;
+
     return std::nullopt;
 }

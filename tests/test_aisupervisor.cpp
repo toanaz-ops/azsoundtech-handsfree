@@ -1607,7 +1607,9 @@ TEST (AiMode, OffDisablesShadowScoring)
 TEST (AiMode, TheSupervisorNeverTouchesNotchControllerApi)
 {
     // Structural guard for the 0 dB claim: the supervisor translation units
-    // name no mutating NotchController entry point.
+    // name no mutating NotchController entry point. (Lane L3b: the supervisor
+    // reaches a notch only through AiApplyLedger, the single file outside
+    // NotchController that names the apply entry points -- checked at the end.)
     const auto srcRoot = juce::File (__FILE__).getParentDirectory().getParentDirectory().getChildFile ("src");
     const auto root = srcRoot.getChildFile ("app");
     for (const auto* name : { "AiSupervisor.cpp", "AiSupervisor.h" })
@@ -1631,4 +1633,21 @@ TEST (AiMode, TheSupervisorNeverTouchesNotchControllerApi)
                                     "NotchController&", "NotchController*" })
             EXPECT_FALSE (text.contains (banned)) << rel << " mentions " << banned;
     }
+
+    // Lane L3b: the apply door. Exactly one place outside the controller calls the AI entry points.
+    juce::Array<juce::File> sources;
+    srcRoot.findChildFiles (sources, juce::File::findFiles, true, "*.cpp");
+    int namingFiles = 0;
+    for (const auto& f : sources)
+    {
+        if (f.getFileName() == "NotchController.cpp")
+            continue;
+        const auto text = f.loadFileAsString();
+        if (text.contains ("retuneNotch (") || text.contains ("holdNotch (") || text.contains ("requestRelease ("))
+        {
+            ++namingFiles;
+            EXPECT_EQ (f.getFileName(), juce::String ("AiApplyLedger.cpp")) << "another file calls the AI apply entry points";
+        }
+    }
+    EXPECT_EQ (namingFiles, 1);
 }

@@ -81,6 +81,7 @@ const char* reasonName (NotchController::ClearReason r)
         case NotchController::ClearReason::PartialApplyUnwind: return "partial_apply_unwind";
         case NotchController::ClearReason::SoundcheckReplace:  return "soundcheck_replace";
         case NotchController::ClearReason::RateChange:         return "rate_change";
+        case NotchController::ClearReason::SupervisorRelease:  return "supervisor_release";
     }
     return "unknown";
 }
@@ -97,6 +98,7 @@ const char* retuneReasonName (NotchController::RetuneReason r)
         case NotchController::RetuneReason::Release: return "release";
         case NotchController::RetuneReason::Reclamp: return "reclamp";
         case NotchController::RetuneReason::Ceiling: return "ceiling";
+        case NotchController::RetuneReason::Undo:    return "undo";
     }
     // Same fallthrough as originName and reasonName: an enumerator added
     // without a name here reads as "unknown" in the log rather than
@@ -1656,6 +1658,12 @@ std::unique_ptr<AiSupervisor> MainComponent::makeAiSupervisor (std::unique_ptr<A
     env.readState = [this] { return readAiState (juce::Time::getMillisecondCounterHiRes()); };
     env.logSink = [this] (const juce::var& v) { if (sessionLogger_.isActive()) sessionLogger_.log (v); };
     env.isAskRunning = [this] { return copilotRunner_ != nullptr && copilotRunner_->isBusy(); };
+    // Lane L3b: the apply path reaches a notch only through this door (and only from
+    // AiSupervisor::applyShownProposal, which part 2 binds to the APPLY button).
+    env.controllerFor = [this] (int slot) -> NotchController*
+    {
+        return slot >= 0 && slot < kMaxSlots ? notchControllers_[(std::size_t) slot].get() : nullptr;
+    };
     // Spend limits survive a restart: the call-start times live in the settings
     // file (wall-clock epoch ms); the supervisor never sees the settings object.
     env.wallMs = [] { return (std::int64_t) juce::Time::currentTimeMillis(); };
@@ -1922,6 +1930,7 @@ AiStateSnapshot MainComponent::readAiState (double riskNowMs)
             // A Detector notch obeys the LIVE slider; the others keep the depth they were set at.
             a.ceilingDb = n.origin == NotchController::Origin::Detector ? sliderCeiling : n.deepestDb;
             a.origin = n.origin; a.placedBy = n.placedBy; a.lastChangedBy = n.lastChangedBy;
+            a.held = n.aiHeld; a.supervisorRelease = n.supervisorRelease;   // lane L3b
 
             // Age as the supervisor has seen it: the snapshot carries none, and
             // NotchController is out of scope for this phase.
