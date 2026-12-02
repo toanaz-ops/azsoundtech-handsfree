@@ -13,6 +13,11 @@ directory <repo>/models):
 Anything else fails. The synthetic bootstrap model can never be embedded: its
 report is `synthetic`, which the gate rejects (spec 8.4, decision Q25).
 
+Authority (lane C2): a model whose JSON says `"authority": "assist"` must ALSO pass
+`gate.py --for assist` against that same file (the report's weights sha256 includes the
+authority fields), or it fails; `untrained-*` and `synthetic-*` models can never be assist.
+A missing authority means shadow.
+
     python tools/nn/check_embedded_models.py [--models-dir DIR] [--model-file F ...]
 
 Two modes. Under ctest, CMake passes `--model-file` once per entry of the single
@@ -65,6 +70,17 @@ def check_model_file(path):
     model_id = doc.get("model") if isinstance(doc, dict) else None
     if not isinstance(model_id, str) or not model_id:
         return ["%s: no model id" % n]
+    # Lane C2: authority. The app demotes anything odd to shadow, but a FILE that claims
+    # more than it earned is a defect in the repo, so it fails here instead.
+    authority = doc.get("authority")
+    if authority is not None and authority not in ("shadow", "assist"):
+        problems.append("%s: authority %r is neither \"shadow\" nor \"assist\"" % (n, authority))
+    if authority == "assist" and (model_id.startswith(PLACEHOLDER_PREFIX) or model_id.startswith("synthetic-")):
+        problems.append("%s: '%s' is an untrained or synthetic model and must stay shadow" % (n, model_id))
+    if authority == "assist" and not gate.valid_assist_threshold(doc.get("assist_threshold")):
+        problems.append("%s: authority assist without a valid assist_threshold" % n)
+    if problems:
+        return problems
     if model_id.startswith(PLACEHOLDER_PREFIX):
         pinned = PLACEHOLDERS.get(model_id)
         if pinned is None:
@@ -81,8 +97,11 @@ def check_model_file(path):
     if missing:
         return ["%s: model '%s' is not a pinned placeholder and lacks %s"
                 % (n, model_id, ", ".join(missing))]
-    for f in gate.check_files(sibling["report"], path, sibling["manifest"], sibling["meta"]):
-        problems.append("%s: gate: %s" % (n, f))
+    # An assist model must ALSO pass the assist gate against THIS file (sha-matching
+    # report, held-out precision and boost rows); anything else is shadow-only.
+    kind = "assist" if authority == "assist" else "shadow"
+    for f in gate.check_files_for(kind, sibling["report"], path, sibling["manifest"], sibling["meta"]):
+        problems.append("%s: gate (%s): %s" % (n, kind, f))
     return problems
 
 

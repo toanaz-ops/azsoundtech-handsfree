@@ -104,6 +104,34 @@ def rates_at_threshold(scores, labels, threshold):
             sum(1 for s in neg if s < threshold) / len(neg))
 
 
+def assist_at_threshold(scores, labels, threshold):
+    """What the network would have boosted at `threshold` (lane C2): the rows whose
+    model score is >= threshold, how many of them are real howls (label 1), and the
+    precision. Rows without a finite score are never boosted. precision is None when
+    nothing would have been boosted."""
+    boosted = [y for s, y in zip(scores, labels)
+               if s is not None and math.isfinite(s) and s >= threshold]
+    n1 = sum(1 for y in boosted if y == 1)
+    return {"boost_rows": len(boosted), "boost_label1": n1,
+            "precision": (n1 / len(boosted)) if boosted else None}
+
+
+def suggest_assist_threshold(scores, labels, precision=gate.THRESHOLDS["assist_min_precision"],
+                             min_rows=1):
+    """The LOWEST threshold (a distinct score on this side, inside the app's accepted
+    range) at which rows scoring >= it have precision >= `precision` over at least
+    `min_rows` rows; None when there is none. Pick it on the TRAIN side and measure it
+    on the held-out side: that is what export_assist.py reports. Only a suggestion --
+    the human passes --threshold."""
+    cands = sorted({s for s in scores if s is not None and math.isfinite(s)
+                    and gate.ASSIST_MIN_THRESHOLD <= s <= gate.ASSIST_MAX_THRESHOLD})
+    for c in cands:
+        m = assist_at_threshold(scores, labels, c)
+        if m["boost_rows"] >= min_rows and m["precision"] is not None and m["precision"] >= precision:
+            return c
+    return None
+
+
 def _side(rows, scores_model, scores_base, retention, honest=False, fixed_threshold=None):
     """Metrics for one side. The in-sample numbers pick the 95 %-retention
     threshold on THIS side's own label-1 rows, so they are optimistic (named
@@ -161,7 +189,18 @@ def evaluate(rows, weights, weights_path, dataset_sha, retention=gate.RETENTION)
     for r in rows:
         comp[r["source"]] = comp.get(r["source"], 0) + 1
     with open(weights_path, "r", encoding="utf-8") as fh:
-        model_name = json.load(fh).get("model")
+        wdoc = json.load(fh)
+    model_name = wdoc.get("model")
+
+    # Lane C2: the assist numbers, ONLY at the threshold the weights file itself
+    # declares (what the app would use). Both sides are reported; the gate reads the
+    # held-out one. A file without a valid assist declaration gets threshold None.
+    thr = wdoc.get("assist_threshold") if gate.declared_authority(wdoc) == "assist" else None
+    assist = {"threshold": thr}
+    if thr is not None:
+        for tag, want_held in (("train_side", False), ("heldout", True)):
+            idx = [i for i, r in enumerate(rows) if (r["session_id"] in held_set) == want_held]
+            assist[tag] = assist_at_threshold([model[i] for i in idx], [rows[i]["label"] for i in idx], thr)
     return {
         "report_version": 1,
         "dataset_sha256": dataset_sha,
@@ -177,6 +216,7 @@ def evaluate(rows, weights, weights_path, dataset_sha, retention=gate.RETENTION)
                   "train_sessions": train_ids, "heldout_sessions": held_ids},
         "heldout": held,
         "train_side": train,           # for spotting overfitting; the gate reads only `heldout`
+        "assist": assist,              # lane C2; threshold None unless the weights declare assist
         "thresholds_used": dict(gate.THRESHOLDS),
         "inference": "tools/nn/reference_forward.py (same arithmetic as CandidateClassifier.cpp)",
     }
@@ -206,6 +246,18 @@ def main(argv):
                                      fmt(h["baseline_insample_reject_label0"])))
     print("honest (threshold %s picked on the train side): held-out label-1 retained %s, label-0 rejected %s" % (
         fmt(h["train_side_threshold"]), fmt(h["retention_label1"]), fmt(h["reject_label0"])))
+    a = report["assist"]
+    if a["threshold"] is not None:
+        hh = a["heldout"]
+        print("assist at threshold %.4f: held-out boosted %d rows, %d real howls, precision %s" % (
+            a["threshold"], hh["boost_rows"], hh["boost_label1"], fmt(hh["precision"])))
+    else:
+        # A suggestion from the TRAIN side only; export_assist.py measures it on the held-out side.
+        held_set = set(report["split"]["heldout_sessions"])
+        tr = [(ref.score(weights, r["raw"]), r["label"]) for r in rows if r["session_id"] not in held_set]
+        s = suggest_assist_threshold([x for x, _ in tr], [y for _, y in tr])
+        print("assist: weights declare no assist authority; train-side threshold with precision >= %.2f: %s"
+              % (gate.THRESHOLDS["assist_min_precision"], "none" if s is None else "%.4f" % s))
     print("wrote %s" % args.out)
     return 0
 

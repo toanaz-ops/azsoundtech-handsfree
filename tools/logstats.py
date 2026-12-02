@@ -76,7 +76,15 @@ def summarise(events: list[dict]) -> dict:
                  # deepest depth reached by the detector itself (the placement
                  # and any detector-authored retune): what the copilot's ceiling
                  # rule reads. Equals deepest_db on every schema 1-3 log.
-                 "detector_deepest_db": e.get("depth_db")}
+                 "detector_deepest_db": e.get("depth_db"),
+                 # lane C2 (decision D8): the detector chose this notch, the network
+                 # only deepened its STARTING depth (nn_assist "depth"). The notch
+                 # counts as a detector placement, but that starting depth is not
+                 # the detector's own loop-gain evidence, so detector_deepest_db
+                 # begins empty and fills only from a detector-authored retune.
+                 "nn_assist": e.get("nn_assist")}
+            if n["nn_assist"] == "depth":
+                n["detector_deepest_db"] = None
             if "nid" in e:
                 n["nid"] = e["nid"]
             # A Set onto a key whose previous record never saw its Clear (a
@@ -159,6 +167,7 @@ def summarise(events: list[dict]) -> dict:
     for n in notches:
         author_placements[n["author"]] = author_placements.get(n["author"], 0) + 1
     ai_events = {k: sum(1 for e in events if e.get("ev") == k) for k in AI_EVENTS}
+    nn_assist_placements = sum(1 for n in notches if n["nn_assist"] == "depth")
 
     judged = [n for n in notches if n["verdict"] in ("good", "false")]
     false_count = sum(1 for n in judged if n["verdict"] == "false")
@@ -189,6 +198,8 @@ def summarise(events: list[dict]) -> dict:
         "log_schema": header.get("log_schema"),
         "ai_mode": header.get("ai_mode"),
         "author_placements": dict(sorted(author_placements.items())),
+        "nn_authority": header.get("nn_authority"),
+        "nn_assist_placements": nn_assist_placements,
         "ai_events": ai_events,
     }
 
@@ -259,6 +270,10 @@ def print_report(s: dict) -> None:
             by_author += "  " + "  ".join(f"{a}: {c}" for a, c in other.items())
         print(f"ai_mode {s['ai_mode'] or '?'}  placements by author  {by_author}")
         print("ai events  " + "  ".join(f"{k}: {v}" for k, v in s["ai_events"].items()))
+        # Lane C2: printed only when the log says anything about the network's authority.
+        if s["nn_authority"] is not None or s["nn_assist_placements"]:
+            print(f"nn authority {s['nn_authority'] or '?'}  "
+                  f"placements the network deepened {s['nn_assist_placements']}")
 
 
 def main(argv: list[str]) -> int:

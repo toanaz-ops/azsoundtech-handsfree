@@ -131,13 +131,17 @@ class DatasetSchema4Authors(TempDirCase):
     def test_only_detector_authored_placements_become_rows(self):
         m = ds.build_dataset([self.FIXTURE], self.tmp)
         rows = ds.read_rows(os.path.join(self.tmp, "dataset.jsonl"))
-        # nid 1 (detector, good) is the only row; nid 2 (network, good) and nid 3
-        # (llm, false) are skipped for their author; nid 4 is a manual-origin notch.
-        self.assertEqual([(r["label"], round(r["raw"]["hz"], 1)) for r in rows], [(1, 1007.8)])
-        self.assertEqual(m["skipped_other_author"], 2)
-        self.assertEqual(m["sessions"][0]["skipped_other_author"], 2)
+        # nid 1 (detector, good) is a row. nid 2 is network-authored BUT carries
+        # nn_assist "depth": the detector chose it, the network only deepened it (lane C2,
+        # decision D8), so it is kept and tagged. nid 3 (llm, false) is skipped for its
+        # author; nid 4 is a manual-origin notch.
+        self.assertEqual([(r["label"], round(r["raw"]["hz"], 1), bool(r.get("nn_assist"))) for r in rows],
+                         [(1, 1007.8, False), (1, 937.5, True)])
+        self.assertEqual(m["skipped_other_author"], 1)
+        self.assertEqual(m["sessions"][0]["skipped_other_author"], 1)
+        self.assertEqual(m["nn_assist_rows"], 1)
         self.assertEqual(m["dropped"], {"origin_manual": 1})
-        self.assertEqual(m["sources"], {"synthetic": 1})
+        self.assertEqual(m["sources"], {"synthetic": 2})
 
     def test_the_skip_count_is_not_a_drop_reason_and_old_logs_report_zero(self):
         m = ds.build_dataset([os.path.join(FIX, "session-nn-dataset.jsonl")], self.tmp)
@@ -155,7 +159,7 @@ class DatasetSchema4Authors(TempDirCase):
     def test_cli_prints_the_skip_line(self):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(ds.main(["--out", self.tmp, self.FIXTURE]), 0)
-        self.assertIn("skipped (placement authored by network / llm / human) 2", out.getvalue())
+        self.assertIn("skipped (placement authored by network / llm / human) 1", out.getvalue())
 
     def test_committed_synthetic_dataset_hash_is_untouched(self):
         # The synthetic bootstrap logs carry no `author`: rebuilding them with the
@@ -1348,6 +1352,430 @@ class M3M4CMakeWiring(TempDirCase):
         self.assertIn("OK", out.getvalue())
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(check_embedded_models.main(args + ["--model-file", SYN_WEIGHTS]), 1)
+
+
+# ---------------------------------------------------------------------------
+# Lane C2: the assist authority (decision D5) and network-boosted rows (D8)
+import export_assist  # noqa: E402
+
+
+def separating_weights(model="candidate-real-v1"):
+    """A hand-built MLP in the app's shape whose score depends only on log10(peakiness):
+    ~0.99 for peakiness 100, ~0.01 for peakiness 2. No numpy, no training."""
+    z16 = [0.0] * 16
+    w1 = [list(z16) for _ in range(16)]
+    w1[0][1] = 1.0
+    w2 = [[0.0] * 16 for _ in range(8)]
+    w2[0][0] = 1.0
+    off = list(z16)
+    off[1] = 1.0
+    return {"feature_set": 1, "model": model, "input_offset": off, "input_scale": [1.0] * 16,
+            "dense1": {"weights": w1, "bias": [0.0] * 16},
+            "dense2": {"weights": w2, "bias": [0.0] * 8},
+            "dense3": {"weights": [[8.0] + [0.0] * 7], "bias": [0.0]}}
+
+
+def separable_rows(sessions=16, per_label=20, bad_label0_high=0, bad_label1_low=0):
+    """Real-source rows. label 1 -> peakiness 100, label 0 -> peakiness 2, except the
+    first `bad_label0_high` label-0 rows of EVERY session (peakiness 100: a false howl the
+    network is sure about) and `bad_label1_low` label-1 rows (peakiness 2)."""
+    rnd = random.Random(5)
+    rows = []
+    for s in range(sessions):
+        for label in (1, 0):
+            for i in range(per_label):
+                pk = 100.0 if label == 1 else 2.0
+                if label == 0 and i < bad_label0_high:
+                    pk = 100.0
+                if label == 1 and i < bad_label1_low:
+                    pk = 2.0
+                raw = {"hz": 1000.0, "peakiness": pk, "pNorm": 0.5, "rNorm": 0.5, "riseRatio": 1.5,
+                       "mNorm": 0.5, "penalty": 1.0, "hasOtherLane": False, "lrRatio": 0.0,
+                       "nearMags": [0.1] * 5 + [1.0] + [0.1] * 5}
+                rows.append({"session_id": "s%02d" % s, "source": "real", "label": label, "raw": raw,
+                             "features": ref.raw_features(raw), "score": rnd.random()})
+    return rows
+
+
+class AssistFixtures(TempDirCase):
+    """Shared plumbing: a shadow weights file, and what export_assist needs around it."""
+
+    def setUp(self):
+        super().setUp()
+        self.shadow = os.path.join(self.tmp, "candidate-real-v1.json")
+        write_json(self.shadow, separating_weights())
+        self.dsha = "d" * 64
+        self.meta = {"dataset_sha256": self.dsha, "weights_sha256": gate.sha256_file(self.shadow)}
+
+    def manifest(self, rows):
+        return {"dataset_sha256": self.dsha, "sources": {"real": len(rows)}, "rows": len(rows)}
+
+    def export(self, rows, threshold=0.9, out=None):
+        out = out or os.path.join(self.tmp, "out", "candidate-real-v1-assist.json")
+        fails = export_assist.export_assist(rows, self.shadow, self.dsha, self.manifest(rows), self.meta,
+                                            threshold, out)
+        return fails, out
+
+
+class AssistGateThresholds(unittest.TestCase):
+    def test_no_existing_threshold_was_loosened(self):
+        t = gate.THRESHOLDS
+        want = {"min_rows": 300, "min_sessions": 6, "min_heldout_sessions": 2, "min_heldout_rows": 60,
+                "min_heldout_per_label": 30, "ci_lower_over_baseline": 0.0, "min_auc": 0.80,
+                "auc_margin_over_baseline": 0.05, "retention": 0.95, "min_reject_label0": 0.30,
+                "min_heldout_retention_at_train_threshold": 0.90,
+                "min_heldout_reject_at_train_threshold": 0.30}
+        for k, v in want.items():
+            self.assertEqual(t[k], v, k)
+        self.assertEqual(t["assist_min_precision"], 0.95)
+        self.assertEqual(t["assist_min_boost_rows"], 60)
+
+
+class AssistGate(AssistFixtures):
+    def good(self):
+        """(report, weights path) of an assist model that passes both gates."""
+        rows = separable_rows()
+        fails, out = self.export(rows)
+        self.assertEqual(fails, [])
+        return read_json(out[:-5] + ".eval-report.json"), out
+
+    def test_a_good_assist_export_passes_both_gates_and_writes_the_siblings(self):
+        report, out = self.good()
+        stem = out[:-5]
+        for suffix in (".eval-report.json", ".manifest.json", ".meta.json"):
+            self.assertTrue(os.path.isfile(stem + suffix), suffix)
+        doc = read_json(out)
+        self.assertEqual((doc["authority"], doc["assist_threshold"]), ("assist", 0.9))
+        self.assertEqual(report["weights_sha256"], gate.sha256_file(out))
+        self.assertGreaterEqual(report["assist"]["heldout"]["boost_rows"], 60)
+        self.assertEqual(report["assist"]["heldout"]["precision"], 1.0)
+        meta = read_json(stem + ".meta.json")
+        self.assertEqual(meta["weights_sha256"], gate.sha256_file(out))
+        self.assertEqual(meta["derived_from_weights_sha256"], gate.sha256_file(self.shadow))
+        self.assertEqual(gate.check_files_for("assist", stem + ".eval-report.json", out,
+                                              stem + ".manifest.json", stem + ".meta.json"), [])
+        # the shadow file itself was not touched
+        self.assertNotIn("authority", read_json(self.shadow))
+
+    def test_the_forward_pass_is_identical_with_and_without_the_authority_fields(self):
+        _, out = self.good()
+        a, b = ref.load_weights(self.shadow), ref.load_weights(out)
+        for pk in (2.0, 10.0, 100.0):
+            raw = separable_rows(1, 1)[0]["raw"]
+            raw = dict(raw, peakiness=pk)
+            self.assertEqual(ref.score(a, raw), ref.score(b, raw))
+
+    def test_precision_below_the_floor_refuses_and_leaves_nothing_on_disk(self):
+        # 4 of every 20 label-1 rows look shallow, 3 of 20 label-0 rows look like howls:
+        # boosted held-out rows are 3 false per 20 true -> precision 0.87 < 0.95
+        rows = separable_rows(bad_label0_high=3)
+        fails, out = self.export(rows)
+        self.assertTrue(any("precision" in f for f in fails), fails)
+        self.assertFalse(os.path.exists(out))
+        self.assertEqual(os.listdir(os.path.dirname(out)), [])
+
+    def test_fewer_than_sixty_boosted_heldout_rows_refuses(self):
+        rows = separable_rows(per_label=20, bad_label1_low=15)    # only 5 label-1 rows per session reach 0.9
+        fails, out = self.export(rows)
+        self.assertTrue(any("would be boosted (need >= 60)" in f for f in fails), fails)
+        self.assertFalse(os.path.exists(out))
+
+    def test_the_shadow_gate_still_applies_to_an_assist_export(self):
+        rows = separable_rows()
+        for r in rows:
+            r["source"] = "synthetic"
+        fails, out = self.export(rows)
+        self.assertTrue(any("not all real" in f for f in fails), fails)
+        self.assertFalse(os.path.exists(out))
+
+    def test_threshold_outside_the_range_is_refused_before_anything_is_written(self):
+        rows = separable_rows()
+        for bad in (0.49, 1.01, float("nan"), float("inf"), -1.0):
+            fails, out = self.export(rows, threshold=bad)
+            self.assertTrue(any("not a number in" in f for f in fails), (bad, fails))
+            self.assertFalse(os.path.exists(os.path.dirname(out)))
+
+    def test_untrained_and_synthetic_ids_can_never_be_exported_as_assist(self):
+        rows = separable_rows()
+        for name in ("untrained-x", "synthetic-bootstrap-v9"):
+            write_json(self.shadow, separating_weights(name))
+            fails, out = self.export(rows)
+            self.assertTrue(any("can never carry authority assist" in f for f in fails), (name, fails))
+            self.assertFalse(os.path.exists(os.path.dirname(out)))
+
+    def test_an_input_that_is_already_assist_is_refused(self):
+        doc = separating_weights()
+        doc["authority"] = "assist"
+        write_json(self.shadow, doc)
+        fails, _ = self.export(separable_rows())
+        self.assertTrue(any("not a shadow model" in f for f in fails), fails)
+
+    def test_check_assist_fails_closed_one_condition_at_a_time(self):
+        report, out = self.good()
+
+        def fails_for(mutate_report=None, mutate_weights=None):
+            r = copy.deepcopy(report)
+            if mutate_report:
+                mutate_report(r)
+            path = out
+            if mutate_weights:
+                doc = read_json(out)
+                mutate_weights(doc)
+                path = os.path.join(self.tmp, "mutated.json")
+                write_json(path, doc)
+                r["weights_sha256"] = gate.sha256_file(path)      # keep the hash honest: test ONE thing
+            return gate.check_assist(r, path)
+
+        self.assertEqual(fails_for(), [])
+        self.assertTrue(any("different weights" in f for f in fails_for(lambda r: r.update(weights_sha256="0" * 64))))
+        self.assertTrue(any("missing field assist" in f for f in fails_for(lambda r: r.pop("assist"))))
+        self.assertTrue(any("does not declare authority" in f
+                            for f in fails_for(mutate_weights=lambda d: d.pop("authority"))))
+        self.assertTrue(any("does not declare authority" in f
+                            for f in fails_for(mutate_weights=lambda d: d.update(authority="shadow"))))
+        self.assertTrue(any("assist_threshold" in f and "not a number" in f
+                            for f in fails_for(mutate_weights=lambda d: d.pop("assist_threshold"))))
+        self.assertTrue(any("measured at threshold" in f
+                            for f in fails_for(lambda r: r["assist"].update(threshold=0.8))))
+        self.assertTrue(any("held-out precision" in f for f in fails_for(
+            lambda r: r["assist"]["heldout"].update(precision=0.949, boost_label1=0))))     # also inconsistent
+        self.assertTrue(any("would be boosted" in f for f in fails_for(
+            lambda r: r["assist"]["heldout"].update(boost_rows=59, boost_label1=59, precision=1.0))))
+        self.assertTrue(any("does not equal" in f for f in fails_for(
+            lambda r: r["assist"]["heldout"].update(precision=0.99))))
+        for key in ("boost_rows", "boost_label1", "precision"):
+            self.assertTrue(any("missing field assist.heldout." + key in f for f in fails_for(
+                lambda r, k=key: r["assist"]["heldout"].pop(k))), key)
+        for bad in (float("nan"), None, "0.99", True):
+            self.assertTrue(fails_for(lambda r, b=bad: r["assist"]["heldout"].update(precision=b)), bad)
+
+    def test_cli_for_assist_exit_codes(self):
+        report, out = self.good()
+        stem = out[:-5]
+        args = ["--for", "assist", "--report", stem + ".eval-report.json", "--weights", out,
+                "--manifest", stem + ".manifest.json", "--meta", stem + ".meta.json"]
+        with contextlib.redirect_stdout(io.StringIO()) as o:
+            self.assertEqual(gate.main(args), 0)
+        self.assertIn("ASSIST GATE PASSED", o.getvalue())
+        # the same files pass the default (shadow) gate too; a shadow-only file does not pass --for assist
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(gate.main(args[2:]), 0)
+            shadow_args = ["--for", "assist", "--report", stem + ".eval-report.json", "--weights", self.shadow,
+                           "--manifest", stem + ".manifest.json", "--meta", stem + ".meta.json"]
+            self.assertEqual(gate.main(shadow_args), 1)
+
+
+class DeclaredAuthority(unittest.TestCase):
+    def test_only_a_file_that_says_assist_with_a_valid_threshold_is_assist(self):
+        self.assertEqual(gate.declared_authority({"authority": "assist", "assist_threshold": 0.9}), "assist")
+        for doc in ({}, {"authority": "shadow", "assist_threshold": 0.9}, {"authority": "assist"},
+                    {"authority": "ASSIST", "assist_threshold": 0.9}, {"authority": "assist", "assist_threshold": 0.4},
+                    {"authority": "assist", "assist_threshold": 1.5}, {"authority": "assist", "assist_threshold": "0.9"},
+                    {"authority": "assist", "assist_threshold": True}, {"authority": "assist", "assist_threshold": float("nan")},
+                    {"authority": 1}, None, []):
+            self.assertEqual(gate.declared_authority(doc), "shadow", doc)
+
+
+class AssistMetrics(unittest.TestCase):
+    def test_assist_at_threshold_hand_computed(self):
+        m = evaluate.assist_at_threshold([0.99, 0.95, 0.9, 0.5, None, float("nan")], [1, 1, 0, 1, 1, 1], 0.9)
+        self.assertEqual(m, {"boost_rows": 3, "boost_label1": 2, "precision": 2 / 3})
+        self.assertIsNone(evaluate.assist_at_threshold([0.1], [1], 0.9)["precision"])
+
+    def test_the_report_has_no_threshold_for_a_shadow_file(self):
+        rep = evaluate.evaluate(separable_rows(), separating_weights(), SYN_WEIGHTS, "0" * 64)
+        self.assertEqual(rep["assist"], {"threshold": None})
+
+    def test_suggestion_is_the_lowest_threshold_with_enough_precision(self):
+        scores = [0.97, 0.96, 0.95, 0.80, 0.60, 0.55]
+        labels = [1, 1, 1, 0, 1, 0]
+        self.assertEqual(evaluate.suggest_assist_threshold(scores, labels), 0.95)
+        self.assertEqual(evaluate.suggest_assist_threshold(scores, labels, precision=0.7), 0.60)
+        self.assertIsNone(evaluate.suggest_assist_threshold([0.2, 0.3], [1, 1]))      # below the accepted range
+        self.assertIsNone(evaluate.suggest_assist_threshold([0.9, 0.8], [0, 0]))
+
+
+class AssistEmbeddedModelGate(AssistFixtures):
+    def test_an_assist_model_with_only_a_shadow_report_fails(self):
+        rows = separable_rows()
+        fails, out = self.export(rows)
+        self.assertEqual(fails, [])
+        d = os.path.join(self.tmp, "embed")
+        os.makedirs(d)
+        stem = os.path.basename(out)[:-5]
+        shutil.copy(out, d)
+        for suffix in (".manifest.json", ".meta.json"):
+            shutil.copy(out[:-5] + suffix, d)
+        # a shadow-style report: made for the SHADOW file (so its hash differs) and with no assist block
+        shadow_report = evaluate.evaluate(rows, ref.load_weights(self.shadow), self.shadow, self.dsha)
+        write_json(os.path.join(d, stem + ".eval-report.json"), shadow_report)
+        problems = check_embedded_models.check_models_dir(d)
+        self.assertTrue(any("gate (assist)" in p for p in problems), problems)
+
+    def test_an_assist_model_with_its_passing_assist_report_is_allowed(self):
+        fails, out = self.export(separable_rows())
+        self.assertEqual(fails, [])
+        d = os.path.join(self.tmp, "embed")
+        os.makedirs(d)
+        for suffix in (".json", ".eval-report.json", ".manifest.json", ".meta.json"):
+            shutil.copy(out[:-5] + suffix, d)
+        self.assertEqual(check_embedded_models.check_models_dir(d), [])
+        # flip one byte of authority-relevant content: the report no longer belongs to the file
+        p = os.path.join(d, os.path.basename(out))
+        doc = read_json(p)
+        doc["assist_threshold"] = 0.91
+        write_json(p, doc)
+        self.assertTrue(any("sha256 mismatch" in x or "different weights" in x
+                            for x in check_embedded_models.check_models_dir(d)))
+
+    def test_untrained_and_synthetic_models_can_never_be_assist(self):
+        for name in ("untrained-fixture-v1", "untrained-evil", "synthetic-bootstrap-v0"):
+            doc = separating_weights(name)
+            doc.update(authority="assist", assist_threshold=0.9)
+            d = os.path.join(self.tmp, name)
+            os.makedirs(d)
+            write_json(os.path.join(d, "m.json"), doc)
+            problems = check_embedded_models.check_models_dir(d)
+            self.assertTrue(any("must stay shadow" in p for p in problems), (name, problems))
+
+    def test_the_pinned_placeholder_with_an_authority_added_fails(self):
+        doc = read_json(os.path.join(ROOT, "models", "candidate-classifier-untrained-v1.json"))
+        doc["authority"] = "assist"
+        doc["assist_threshold"] = 0.9
+        write_json(os.path.join(self.tmp, "p.json"), doc)
+        self.assertTrue(check_embedded_models.check_models_dir(self.tmp))
+
+    def test_unknown_authority_text_and_a_missing_threshold_fail(self):
+        for extra, fragment in (({"authority": "boss"}, "neither"),
+                                ({"authority": "assist"}, "without a valid assist_threshold"),
+                                ({"authority": "assist", "assist_threshold": 0.2}, "without a valid assist_threshold")):
+            d = os.path.join(self.tmp, fragment[:5] + str(len(extra)) + str(extra.get("assist_threshold")))
+            os.makedirs(d)
+            write_json(os.path.join(d, "m.json"), dict(separating_weights(), **extra))
+            self.assertTrue(any(fragment in p for p in check_embedded_models.check_models_dir(d)), extra)
+
+    def test_the_embedded_model_today_is_shadow(self):
+        doc = read_json(os.path.join(ROOT, "models", "candidate-classifier-untrained-v1.json"))
+        self.assertEqual(gate.declared_authority(doc), "shadow")
+        self.assertEqual(doc.get("authority", "shadow"), "shadow")
+
+
+class NnAssistRowsInTheDataset(TempDirCase):
+    """Decision D8: a placement the detector chose and the network only deepened is kept
+    (tagged), every other network / llm / human placement is still skipped."""
+
+    def events_with_assist(self, author, nn_assist):
+        events = read_events(os.path.join(FIX, "session-schema4-authors.jsonl"))
+        out = copy.deepcopy(events)
+        for e in out:
+            if e.get("ev") == "notch_set" and e.get("author") == "network":
+                e["author"] = author
+                if nn_assist is None:
+                    e.pop("nn_assist", None)
+                else:
+                    e["nn_assist"] = nn_assist
+        return out
+
+    def test_a_network_deepened_placement_is_a_tagged_row_and_counted_apart(self):
+        rows, _, stats = ds.build_session(self.events_with_assist("network", "depth"), "sx")
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(sorted(bool(r.get("nn_assist")) for r in rows), [False, True])
+        self.assertEqual(stats["nn_assist_rows"], 1)
+        self.assertEqual(stats["skipped_other_author"], 1)       # the llm one
+
+    def test_a_network_line_without_the_tag_or_with_another_tag_is_still_skipped(self):
+        for tag in (None, "persist", "other"):
+            rows, _, stats = ds.build_session(self.events_with_assist("network", tag), "sx")
+            self.assertEqual(len(rows), 1, tag)
+            self.assertEqual(stats["nn_assist_rows"], 0)
+            self.assertEqual(stats["skipped_other_author"], 2)
+
+    def test_the_tag_alone_on_another_author_does_not_count(self):
+        rows, _, stats = ds.build_session(self.events_with_assist("llm", "depth"), "sx")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(stats["nn_assist_rows"], 0)
+
+    def test_manifest_and_cli_report_the_count(self):
+        events = self.events_with_assist("network", "depth")
+        p = os.path.join(self.tmp, "a.jsonl")
+        with open(p, "w", encoding="utf-8", newline="\n") as fh:
+            for e in events:
+                fh.write(json.dumps(e) + "\n")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(ds.main(["--out", os.path.join(self.tmp, "o"), p]), 0)
+        self.assertIn("the network boosted (kept, tagged nn_assist) 1", out.getvalue())
+        self.assertEqual(read_json(os.path.join(self.tmp, "o", "manifest.json"))["nn_assist_rows"], 1)
+
+    def test_logs_without_any_assist_give_the_same_rows_and_a_zero_count(self):
+        m = ds.build_dataset([os.path.join(FIX, "session-nn-dataset.jsonl")], self.tmp)
+        self.assertEqual(m["nn_assist_rows"], 0)
+        for r in ds.read_rows(os.path.join(self.tmp, "dataset.jsonl")):
+            self.assertNotIn("nn_assist", r)
+
+
+def load_copilot():
+    """tools/copilot/copilot.py by path: `copilot` alone resolves to the tools/copilot directory."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("copilot_cli", os.path.join(ROOT, "tools", "copilot", "copilot.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class NnAssistInLogstatsAndCopilot(unittest.TestCase):
+    """Decision D8 for the readers: the boosted notch is the detector's placement, but its
+    starting depth is not the detector's loop-gain evidence."""
+
+    def events(self, retune_author=None):
+        ev = [{"ev": "session_start", "t": 0, "log_schema": 4, "ai_mode": "act", "nn_authority": "assist"},
+              {"ev": "tuning", "t": 1, "slot": 0, "depth_db": -12},
+              {"ev": "notch_set", "t": 100, "slot": 0, "lane": 0, "index": 0, "hz": 1000.0, "origin": "detector",
+               "depth_db": -12, "author": "network", "nid": 1, "nn_assist": "depth", "score": 0.8}]
+        if retune_author:
+            ev.append({"ev": "notch_retune", "t": 400, "slot": 0, "lane": 0, "index": 0, "depth_db": -12,
+                       "author": retune_author, "nid": 1})
+        return ev
+
+    def test_logstats_marks_the_notch_and_starts_the_detector_depth_empty(self):
+        s = logstats.summarise(self.events())
+        n = s["notches"][0]
+        self.assertEqual((n["author"], n["nn_assist"], n["depth_db"], n["deepest_db"]), ("network", "depth", -12, -12))
+        self.assertIsNone(n["detector_deepest_db"])
+        self.assertEqual(s["nn_assist_placements"], 1)
+        self.assertEqual(s["nn_authority"], "assist")
+        self.assertEqual(s["author_placements"], {"network": 1})
+
+    def test_a_detector_retune_fills_the_detector_depth(self):
+        n = logstats.summarise(self.events("detector"))["notches"][0]
+        self.assertEqual(n["detector_deepest_db"], -12)
+
+    def test_an_ordinary_notch_is_unchanged(self):
+        ev = self.events()
+        ev[2].pop("nn_assist")
+        ev[2]["author"] = "detector"
+        n = logstats.summarise(ev)["notches"][0]
+        self.assertEqual((n["nn_assist"], n["detector_deepest_db"]), (None, -12))
+
+    def test_copilot_counts_the_network_deepened_notch_as_a_detector_placement(self):
+        copilot = load_copilot()
+        n = logstats.summarise(self.events())["notches"][0]
+        self.assertTrue(copilot._by_detector(n))
+        n["nn_assist"] = None
+        self.assertFalse(copilot._by_detector(n))
+        n["nn_assist"] = "depth"
+        n["origin"] = "preset"
+        self.assertFalse(copilot._by_detector(n))
+
+    def test_the_ceiling_rule_does_not_fire_on_the_networks_starting_depth(self):
+        copilot = load_copilot()
+        # the notch started at the slider ceiling (-12) only because the network put it there
+        codes = [f["code"] for f in copilot.findings(self.events())]
+        self.assertNotIn("ceiling", codes)
+        # the same notch reaching -12 by a detector retune IS loop-gain evidence
+        ev = self.events("detector")
+        ev[2]["depth_db"] = -6
+        ev[3]["depth_db"] = -12
+        self.assertIn("ceiling", [f["code"] for f in copilot.findings(ev)])
 
 
 if __name__ == "__main__":

@@ -22,6 +22,16 @@ report. A human must read the manifest before a model is embedded.
 
 Passing is NOT permission to let the network decide anything: it only means the
 model may be embedded to run in shadow with a score that carries information.
+
+    python tools/nn/gate.py --for assist --report R.json --weights W.json --manifest M.json --meta W.meta.json
+
+`--for assist` (lane C2, decision D5) runs the shadow gate above AND the assist gate:
+the weights file must declare `"authority": "assist"` with an `assist_threshold`, and the
+report must show, on the held-out sessions, at least `assist_min_boost_rows` rows the
+network would have boosted (score >= assist_threshold) of which at least
+`assist_min_precision` are real howls. Only a model that passes may carry authority
+"assist" (tools/nn/export_assist.py is the one path that writes it); the app then lets
+the network deepen a detector placement's starting depth, inside the ceiling, and nothing else.
 """
 from __future__ import annotations
 
@@ -53,7 +63,17 @@ THRESHOLDS = {
     # TRAIN-side rows and applied unchanged to the held-out rows; there:
     "min_heldout_retention_at_train_threshold": 0.90,
     "min_heldout_reject_at_train_threshold": 0.30,
+    # Assist gate (lane C2, decision D5; the owner has not approved the numbers yet).
+    # Of the held-out rows the network would boost, this share must be real howls ...
+    "assist_min_precision": 0.95,
+    # ... over at least this many boosted held-out rows (precision on fewer is noise).
+    "assist_min_boost_rows": 60,
 }
+# A model's assist_threshold must lie in [ASSIST_MIN_THRESHOLD, 1]: below 0.5 the
+# network is not even leaning towards "real howl". The app (CandidateClassifier.cpp,
+# kMinAssistThreshold) refuses the same range; keep the two in step.
+ASSIST_MIN_THRESHOLD = 0.5
+ASSIST_MAX_THRESHOLD = 1.0
 RETENTION = THRESHOLDS["retention"]
 
 
@@ -230,6 +250,73 @@ def load_json(path):
         return json.load(fh)
 
 
+def valid_assist_threshold(v):
+    """True for a finite real number in [ASSIST_MIN_THRESHOLD, ASSIST_MAX_THRESHOLD]."""
+    return (not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
+            and ASSIST_MIN_THRESHOLD <= v <= ASSIST_MAX_THRESHOLD)
+
+
+def declared_authority(doc):
+    """What the app would make of this weights document: "assist" only when the file
+    says so AND carries a valid assist_threshold; everything else is "shadow" (the app
+    never rejects a model for a missing or odd authority, it demotes it)."""
+    if not isinstance(doc, dict):
+        return "shadow"
+    if doc.get("authority") == "assist" and valid_assist_threshold(doc.get("assist_threshold")):
+        return "assist"
+    return "shadow"
+
+
+def check_assist(report, weights_path, thresholds=THRESHOLDS):
+    """The extra conditions of `--for assist`. Returns the failed conditions (empty =
+    pass). Run it IN ADDITION to check(): it does not repeat the shadow gate."""
+    t = thresholds
+    fails = []
+    try:
+        doc = load_json(weights_path)
+    except (OSError, ValueError) as exc:
+        return ["cannot read weights file %s (%s)" % (weights_path, exc)]
+    if not isinstance(doc, dict):
+        return ["weights file is not a JSON object"]
+    if doc.get("authority") != "assist":
+        fails.append("weights file does not declare authority \"assist\" (got %r)" % (doc.get("authority"),))
+    thr = doc.get("assist_threshold")
+    if not valid_assist_threshold(thr):
+        fails.append("weights file assist_threshold %r is not a number in [%.1f, %.1f]"
+                     % (thr, ASSIST_MIN_THRESHOLD, ASSIST_MAX_THRESHOLD))
+    if not isinstance(report, dict):
+        return fails + ["report is not a JSON object"]
+    # the report must belong to THIS file (the authority fields are part of the hash)
+    rep_w = _sha(report, "weights_sha256", fails, "report")
+    if rep_w is not None:
+        try:
+            if sha256_file(weights_path) != rep_w:
+                fails.append("assist report was made for different weights (sha256 mismatch)")
+        except OSError as exc:
+            fails.append("cannot read weights file %s (%s)" % (weights_path, exc))
+    ok, block = _get(report, "assist")
+    if not ok or not isinstance(block, dict):
+        return fails + ["missing field assist (the report was not made with an assist threshold)"]
+    rep_thr = block.get("threshold")
+    if not valid_assist_threshold(rep_thr):
+        fails.append("report assist.threshold %r is not a valid threshold" % (rep_thr,))
+    elif valid_assist_threshold(thr) and float(rep_thr) != float(thr):
+        fails.append("report was measured at threshold %r, the weights file says %r" % (rep_thr, thr))
+    rows = _number(report, fails, "assist", "heldout", "boost_rows", count=True)
+    pos = _number(report, fails, "assist", "heldout", "boost_label1", count=True)
+    prec = _number(report, fails, "assist", "heldout", "precision", unit=True)
+    if rows is not None and rows < t["assist_min_boost_rows"]:
+        fails.append("only %d held-out rows would be boosted (need >= %d)" % (rows, t["assist_min_boost_rows"]))
+    if None not in (rows, pos) and pos > rows:
+        fails.append("assist.heldout.boost_label1 %d exceeds boost_rows %d" % (pos, rows))
+    if None not in (rows, pos, prec) and rows > 0 and abs(prec - pos / rows) > 1e-9:
+        fails.append("assist.heldout.precision %.4f does not equal boost_label1 / boost_rows" % prec)
+    if prec is not None and prec < t["assist_min_precision"]:
+        fails.append("held-out precision of the boosted rows %.3f < %.2f"
+                     % (prec, t["assist_min_precision"]))
+    return fails
+
+
 def check_files(report_path, weights_path, manifest_path=None, meta_path=None):
     try:
         report = load_json(report_path)
@@ -248,20 +335,38 @@ def check_files(report_path, weights_path, manifest_path=None, meta_path=None):
     return check(report, weights_path, loaded[0], loaded[1])
 
 
+def check_files_for(kind, report_path, weights_path, manifest_path=None, meta_path=None):
+    """kind "shadow": the shadow gate. kind "assist": the shadow gate AND the assist gate."""
+    fails = check_files(report_path, weights_path, manifest_path, meta_path)
+    if kind == "assist":
+        try:
+            report = load_json(report_path)
+        except (OSError, ValueError):
+            return fails            # check_files already said so
+        fails = fails + check_assist(report, weights_path)
+    return fails
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--for", dest="kind", choices=("shadow", "assist"), default="shadow",
+                    help="shadow (default): may the model be embedded. assist: may it also deepen notches.")
     ap.add_argument("--report", required=True)
     ap.add_argument("--weights", required=True)
     ap.add_argument("--manifest", required=True)
     ap.add_argument("--meta", required=True, help="the training metadata written by train_mlp.py")
     args = ap.parse_args(argv)
-    fails = check_files(args.report, args.weights, args.manifest, args.meta)
+    fails = check_files_for(args.kind, args.report, args.weights, args.manifest, args.meta)
     if fails:
         print("GATE FAILED (%d condition%s):" % (len(fails), "" if len(fails) == 1 else "s"))
         for f in fails:
             print("  - " + f)
         return 1
-    print("GATE PASSED: model may be embedded for shadow scoring (it still may not decide anything)")
+    if args.kind == "assist":
+        print("ASSIST GATE PASSED: the model may carry authority \"assist\" (it may only deepen a "
+              "detector placement's starting depth, inside the ceiling)")
+    else:
+        print("GATE PASSED: model may be embedded for shadow scoring (it still may not decide anything)")
     return 0
 
 
